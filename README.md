@@ -10,9 +10,12 @@ distributed: your Kubernetes identity is the credential.
 
 ## Install
 
-`make build` writes `bin/kubectl-workspace`; copy it onto `PATH`, where `kubectl`
-finds it as `kubectl workspace`. Release archives and a krew manifest will come with
-the first release.
+Download the archive for your platform from the latest
+[release](https://github.com/jupyter-infra/kubectl-workspace/releases), unpack it and
+copy `kubectl-workspace` onto `PATH`, where `kubectl` finds it as `kubectl workspace`.
+Installing through [krew](https://krew.sigs.k8s.io/) will follow once the
+`jupyter-infra` index exists. To build from source, `make build` writes
+`bin/kubectl-workspace`.
 
 ## Set up a cluster
 
@@ -181,9 +184,10 @@ Run `ssh -v <alias>`: the plugin's messages appear in the output, prefixed
 
 ## Development
 
-`make build`, `make test` and `make lint` are the local checks. [AGENT.md](AGENT.md)
+`make build`, `make test` and `make lint` are the local checks; `make release-snapshot`
+builds the release archives and the krew manifest without publishing. [AGENT.md](AGENT.md)
 describes the packages, their invariants, the tests and the two end-to-end rigs;
-[.github/AGENT.md](.github/AGENT.md) describes the workflows.
+[.github/AGENT.md](.github/AGENT.md) describes the workflows and the release.
 
 ## License
 

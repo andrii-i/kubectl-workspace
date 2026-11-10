@@ -113,3 +113,9 @@ test-e2e-kind-full: ## setup-e2e-kind, test-e2e-kind and cleanup-e2e-kind in one
 	$(MAKE) setup-e2e-kind test-e2e-kind; status=$$?; \
 	[ $$status -eq 0 ] || $(KIND) export logs bin/kind-logs --name $(E2E_KIND_CLUSTER); \
 	$(MAKE) cleanup-e2e-kind; exit $$status
+
+##@ Release
+
+.PHONY: release-snapshot
+release-snapshot: ## Build the release archives, checksums and krew manifest into dist/ without publishing (needs goreleaser).
+	goreleaser release --snapshot --clean

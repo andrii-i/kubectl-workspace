@@ -1,6 +1,9 @@
 # Build output
 bin/
 
+# Release output
+dist/
+
 # Test binaries and coverage
 *.test
 *.out

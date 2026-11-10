@@ -102,6 +102,7 @@ the operator's dependency graph out of this binary.
 - golangci-lint v2.12+
 - For the end-to-end suites: a container tool (docker, or finch on a Mac), `ssh` and
   `sftp`; the Kind suite also needs `kind`, `helm` and `kubectl`
+- GoReleaser, for `make release-snapshot`
 
 ### Common Tasks
 
@@ -113,6 +114,7 @@ the operator's dependency graph out of this binary.
   `make test-e2e-kind` per run, with `CONTAINER_TOOL=finch` on a Mac
 - Lint: `make lint`, with fixes `make lint-fix`
 - Dependencies: `make deps`
+- Release archives and the krew manifest, locally and unpublished: `make release-snapshot`
 - Run against a sidecar without a cluster: `bin/kubectl-workspace connect --stdio
   --url ws://127.0.0.1:18080/ <alias>` (`--url` is hidden from `--help`; it skips the
   operator, and a `token` query parameter, if present, travels in the `Authorization`
@@ -179,7 +181,7 @@ run it in CI.
 
 ## CI
 
-See [`.github/AGENT.md`](.github/AGENT.md) for the workflows.
+See [`.github/AGENT.md`](.github/AGENT.md) for the workflows and the release flow.
 
 ## Notes
 

@@ -1,0 +1,82 @@
+# GoReleaser builds the release archives, the checksums and the GitHub release on
+# a v* tag, and publishes the krew manifest to jupyter-infra/krew-index when the
+# workflow carries KREW_INDEX_TOKEN. test.yml runs the same configuration as a
+# snapshot on every pull request.
+version: 2
+
+project_name: kubectl-workspace
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: kubectl-workspace
+    main: ./cmd/kubectl-workspace
+    binary: kubectl-workspace
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+
+release:
+  github:
+    owner: jupyter-infra
+    name: kubectl-workspace
+  prerelease: auto
+
+# The manifest krew reads. Users add the index once with
+# `kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index.git`.
+krews:
+  - name: workspace
+    repository:
+      owner: jupyter-infra
+      name: krew-index
+      token: '{{ envOrDefault "KREW_INDEX_TOKEN" "" }}'
+    homepage: https://github.com/jupyter-infra/kubectl-workspace
+    short_description: SSH and VS Code access to jupyter-k8s workspaces
+    description: |
+      kubectl workspace connects your machine to a jupyter-k8s workspace over
+      SSH, carried through the cluster's HTTPS ingress and authorized by your
+      kubeconfig credential. It installs the SSH configuration entry for a
+      cluster, runs as the ProxyCommand for ssh, sftp and VS Code Remote-SSH,
+      and opens a workspace in VS Code or Cursor.
+    caveats: |
+      Needs an OpenSSH client (ssh) on PATH. Once per cluster, install the SSH
+      configuration entry:
+        kubectl workspace ssh-config --write --context <context>
+      Then connect with `ssh <workspace>.<namespace>.<cluster>.jk8s` or
+      `kubectl workspace open <workspace>`.
+    # Pre-releases stay out of the index; so does every release until the token exists
+    # (the workflow passes the secret through, empty when it is not configured).
+    skip_upload: '{{ if ne (envOrDefault "KREW_INDEX_TOKEN" "") "" }}auto{{ else }}true{{ end }}'

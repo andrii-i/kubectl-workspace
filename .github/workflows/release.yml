@@ -1,0 +1,67 @@
+name: Release
+
+# Pushing a v* tag releases the plugin. The end-to-end suites run first, the same
+# ones every pull request runs; then GoReleaser builds the archives for every
+# platform, writes checksums.txt, creates the GitHub release and publishes the krew
+# manifest to jupyter-infra/krew-index when KREW_INDEX_TOKEN is configured. A tag with
+# a prerelease suffix (v0.1.0-rc.1) makes a GitHub prerelease and leaves the krew
+# manifest untouched.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: End-to-end suites
+    uses: ./.github/workflows/e2e.yml
+
+  release:
+    name: GoReleaser
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version: v2.15.0
+
+      - name: Run the tests
+        run: go test -race ./...
+
+      - name: Release
+        uses: goreleaser/goreleaser-action@v7.3.0
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A token with write access to jupyter-infra/krew-index; GITHUB_TOKEN is
+          # scoped to this repository and cannot push the manifest there. Unset, the
+          # krew publish is skipped and the rest of the release still ships.
+          KREW_INDEX_TOKEN: ${{ secrets.KREW_INDEX_TOKEN }}
+
+      - name: Attest the archives
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
