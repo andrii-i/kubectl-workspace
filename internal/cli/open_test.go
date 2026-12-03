@@ -61,6 +61,13 @@ func TestOpenBuildsTheLinkForTheChosenEditor(t *testing.T) {
 	}
 }
 
+func TestOpenHelpListsTheEditors(t *testing.T) {
+	stdout, err := run(t, "open", "--help")
+	if err != nil || !strings.Contains(stdout, "vscode, cursor or kiro") {
+		t.Errorf("help = %q, %v; want the --editor values listed", stdout, err)
+	}
+}
+
 func TestOpenDefaultsTheNamespaceWhenTheContextHasNone(t *testing.T) {
 	kubeconfig := testutil.Kubeconfig{Server: "https://127.0.0.1:1"}.Write(t)
 
