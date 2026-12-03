@@ -185,8 +185,10 @@ A workspace whose strategy lacks the route is refused with the operator's messag
 ## Troubleshooting
 
 Run `ssh -v <alias>`: the plugin's messages appear in the output, prefixed
-`kubectl-workspace:`. In VS Code they appear in the Remote-SSH output panel. Add
-`-v` to the ProxyCommand in the entry for progress lines.
+`kubectl-workspace:`. In VS Code they appear in the Remote-SSH output panel. Kiro's
+extension runs the plugin itself and shows none of them, so run `ssh -v <alias>` when a
+Kiro window fails to connect. Add `-v` to the ProxyCommand in the entry for progress
+lines.
 
 ## Development
 
