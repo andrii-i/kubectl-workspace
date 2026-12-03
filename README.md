@@ -54,6 +54,8 @@ kubectl workspace open <workspace>
 VS Code by default, Cursor with `--editor cursor`, or Kiro with `--editor kiro`. Each
 editor needs its Remote-SSH extension, which a fresh install of Cursor or Kiro does not
 include: Cursor's is `anysphere.remote-ssh`, Kiro's is `jeanp413.open-remote-ssh`.
+The first time Kiro connects to a workspace it asks to confirm the host key, unless
+`ssh` has recorded it already, and to trust the remote host.
 
 ## How it works
 
