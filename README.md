@@ -10,12 +10,33 @@ distributed: your Kubernetes identity is the credential.
 
 ## Install
 
-Download the archive for your platform from the latest
-[release](https://github.com/jupyter-infra/kubectl-workspace/releases), unpack it and
-copy `kubectl-workspace` onto `PATH`, where `kubectl` finds it as `kubectl workspace`.
-Installing through [krew](https://krew.sigs.k8s.io/) will follow once the
-`jupyter-infra` index exists. To build from source, `make build` writes
-`bin/kubectl-workspace`.
+With [krew](https://krew.sigs.k8s.io/), from the `jupyter-infra` index:
+
+```
+kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index.git
+kubectl krew install jupyter-infra/workspace
+```
+
+`kubectl krew upgrade` picks up later releases. Without krew, on macOS and Linux:
+
+```
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+curl -fsSL "https://github.com/jupyter-infra/kubectl-workspace/releases/latest/download/kubectl-workspace_${os}_${arch}.tar.gz" |
+  sudo tar -xz -C /usr/local/bin kubectl-workspace
+```
+
+Any directory on `PATH` serves: `kubectl` finds the binary there as `kubectl workspace`.
+The same command upgrades. On macOS take one of these two routes rather than a download
+in a browser: macOS marks what a browser downloads and refuses to run the unsigned
+binary unpacked from it. On Windows, unpack `kubectl-workspace_windows_amd64.zip` from
+the latest [release](https://github.com/jupyter-infra/kubectl-workspace/releases/latest)
+and put `kubectl-workspace.exe` in a directory on `PATH`.
+
+Every release carries `checksums.txt` and a build provenance attestation:
+`gh attestation verify <archive> --repo jupyter-infra/kubectl-workspace` confirms that
+an archive was built by this repository's release workflow. To build from source,
+`make build` writes `bin/kubectl-workspace`.
 
 ## Set up a cluster
 
