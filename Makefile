@@ -119,3 +119,7 @@ test-e2e-kind-full: ## setup-e2e-kind, test-e2e-kind and cleanup-e2e-kind in one
 .PHONY: release-snapshot
 release-snapshot: ## Build the release archives, checksums and krew manifest into dist/ without publishing (needs goreleaser).
 	goreleaser release --snapshot --clean
+
+.PHONY: test-e2e-release
+test-e2e-release: ## Check the archives in dist/ and install the plugin from them with krew (after release-snapshot; needs kubectl and krew).
+	go test -tags e2e -count=1 -timeout 10m -v ./test/e2e/release/
