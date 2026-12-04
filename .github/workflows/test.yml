@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # release.yml runs these checks before it publishes.
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,7 +33,7 @@ jobs:
         run: go test -race ./...
 
   build:
-    name: Tidy check and release build
+    name: Tidy check and cross-compile
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,10 +50,21 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
 
-      # The release build itself, without publishing: every platform's archive from
-      # .goreleaser.yaml, so a tag never meets a broken release configuration.
-      - name: Build the release archives for every platform
-        uses: goreleaser/goreleaser-action@v7.3.0
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
-          args: release --snapshot --clean
+          version-file: .tool-versions
+          install-only: true
+
+      - name: Install krew
+        run: |
+          curl -fsSL https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          sudo mv "$RUNNER_TEMP/krew-linux_amd64" /usr/local/bin/kubectl-krew
+
+      # The cross-compile is the release build itself, without publishing, so a
+      # release never meets a configuration no pull request has built.
+      - name: Build the release archives and the krew manifest
+        run: make release-snapshot
+
+      - name: Check the archives and install the plugin from them with krew
+        run: make test-e2e-release

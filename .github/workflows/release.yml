@@ -1,37 +1,96 @@
 name: Release
 
-# Pushing a v* tag releases the plugin. The end-to-end suites run first, the same
-# ones every pull request runs; then GoReleaser builds the archives for every
-# platform, writes checksums.txt, creates the GitHub release and publishes the krew
-# manifest to jupyter-infra/krew-index when KREW_INDEX_TOKEN is configured. A tag with
-# a prerelease suffix (v0.1.0-rc.1) makes a GitHub prerelease and leaves the krew
-# manifest untouched.
+# Releases the plugin: run this workflow from main with the version to publish. The
+# checks every pull request runs come first; then GoReleaser builds the archives for
+# every platform, writes checksums.txt, publishes the GitHub release and pushes the
+# krew manifest to jupyter-infra/krew-index. A version with a prerelease suffix
+# (v0.1.0-rc.1) makes a GitHub prerelease and leaves the krew index alone. A dry run
+# builds the same archives and publishes nothing. .github/AGENT.md has the flow.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v0.1.0)"
+        required: true
+      dry_run:
+        description: "Run the checks and build the archives, publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# One release at a time: a second run waits for the first instead of racing it for
+# the tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          # Every tag, to refuse a version that already has one.
+          fetch-depth: 0
+
+      - name: Check the version and the branch
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "::error::Invalid version format: $VERSION (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+          if git rev-parse --quiet --verify "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::Tag $VERSION already exists"
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::A release runs from main, this run is on $GITHUB_REF_NAME. Use dry_run to rehearse from another branch."
+            exit 1
+          fi
+
+  lint:
+    name: Lint
+    needs: validate
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    name: Tests
+    needs: validate
+    uses: ./.github/workflows/test.yml
+
   e2e:
     name: End-to-end suites
+    needs: validate
     uses: ./.github/workflows/e2e.yml
 
   release:
-    name: GoReleaser
-    needs: e2e
+    name: Release
+    needs: [lint, test, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+      # The index repository GoReleaser pushes the krew manifest to; .goreleaser.yaml
+      # reads it and KREW_INDEX_DEPLOY_KEY, a deploy key of that repository with
+      # write access.
+      KREW_INDEX_URL: ssh://git@github.com/jupyter-infra/krew-index.git
     steps:
       - name: Clone the code
         uses: actions/checkout@v7
         with:
+          # GoReleaser reads the changelog from the history since the previous tag.
           fetch-depth: 0
 
       - name: Setup Go
@@ -39,29 +98,70 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Lint
-        uses: golangci/golangci-lint-action@v9.3.0
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: v2.15.0
+          version-file: .tool-versions
+          install-only: true
 
-      - name: Run the tests
-        run: go test -race ./...
+      # The tag stays in this checkout. GitHub creates it on this commit when
+      # GoReleaser publishes the release (release.target_commitish), so a failure
+      # before that leaves nothing public.
+      - name: Tag the commit
+        run: git tag "$VERSION"
 
-      - name: Release
-        uses: goreleaser/goreleaser-action@v7.3.0
-        with:
-          version: "~> v2"
-          args: release --clean
+      # GoReleaser pushes to the index after it has published the release, and skips
+      # the push without failing when the key is empty.
+      - name: Check that the deploy key can push to the krew index
+        if: ${{ !contains(inputs.version, '-') }}
+        env:
+          KREW_INDEX_DEPLOY_KEY: ${{ secrets.KREW_INDEX_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KREW_INDEX_DEPLOY_KEY" ]; then
+            echo "::error::The KREW_INDEX_DEPLOY_KEY secret is not set"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/krew-index-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$KREW_INDEX_DEPLOY_KEY" > "$key")
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
+          git clone --quiet --depth 1 "$KREW_INDEX_URL" "$RUNNER_TEMP/krew-index"
+          git -C "$RUNNER_TEMP/krew-index" push --dry-run --quiet origin HEAD
+
+      - name: Build the archives and publish the release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # A token with write access to jupyter-infra/krew-index; GITHUB_TOKEN is
-          # scoped to this repository and cannot push the manifest there. Unset, the
-          # krew publish is skipped and the rest of the release still ships.
-          KREW_INDEX_TOKEN: ${{ secrets.KREW_INDEX_TOKEN }}
+          KREW_INDEX_DEPLOY_KEY: ${{ secrets.KREW_INDEX_DEPLOY_KEY }}
+          # With two tags on the commit, a release candidate promoted as it is,
+          # GoReleaser would otherwise pick the candidate.
+          GORELEASER_CURRENT_TAG: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            goreleaser release --clean --skip=publish
+          else
+            goreleaser release --clean
+          fi
 
+      # Also after a failed publish step: the archives may already be on the release
+      # page when the push to the krew index is what failed.
       - name: Attest the archives
-        uses: actions/attest-build-provenance@v4
+        if: ${{ !cancelled() && !inputs.dry_run && hashFiles('dist/checksums.txt') != '' }}
+        uses: actions/attest@v4
         with:
-          subject-path: |
+          subject-checksums: dist/checksums.txt
+
+      # A dry run's archives to look at, and the manifest to commit to the krew index
+      # by hand when that push failed after the release was published.
+      - name: Keep what GoReleaser built
+        if: ${{ !cancelled() && hashFiles('dist/checksums.txt') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/checksums.txt
+            dist/CHANGELOG.md
+            dist/krew/workspace.yaml
+          retention-days: 7
