@@ -207,13 +207,28 @@ func TestKrewInstallsThePluginForEveryPlatform(t *testing.T) {
 	}
 }
 
-func TestKubectlRunsThePluginKrewInstalledAtTheManifestVersion(t *testing.T) {
+// krew downloads a platform's archive from the manifest's uri, which an install from a
+// file on disk, as in the tests above, never reads.
+func TestTheManifestNamesEachPlatformsArchive(t *testing.T) {
+	uris := map[string]string{}
+	for _, entry := range readManifest(t).Spec.Platforms {
+		labels := entry.Selector.MatchLabels
+		uris[labels["os"]+"_"+labels["arch"]] = entry.URI
+	}
+	for _, p := range platforms {
+		if want := "/" + filepath.Base(p.archive()); !strings.HasSuffix(uris[p.String()], want) {
+			t.Errorf("the manifest's uri for %s is %q, want one ending in %s", p, uris[p.String()], want)
+		}
+	}
+}
+
+func TestThePluginKrewInstalledReportsTheManifestVersion(t *testing.T) {
 	krewInstallOnPath(t)
 	got, err := harness.Output("kubectl", "workspace", "--version")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "kubectl workspace " + manifestVersion(t) + "\n"; got != want {
+	if want := "kubectl workspace " + readManifest(t).Spec.Version + "\n"; got != want {
 		t.Errorf("kubectl workspace --version = %q, want %q", got, want)
 	}
 }
@@ -241,13 +256,11 @@ func TestThePluginKrewInstalledWritesKrewsLinkIntoTheEntry(t *testing.T) {
 	}
 }
 
-// The index is a local repository and the archives come from a local server; the
-// script that fills the index is the one release.yml runs.
+// One snapshot build stands in for two releases: pushManifest gives its manifest each
+// version in turn and points its archives at a local server.
 func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testing.T) {
 	archives := httptest.NewServer(http.FileServer(http.Dir(dist)))
 	t.Cleanup(archives.Close)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	index := newIndex(t)
 	link := filepath.Join(krewRoot(t, host), "bin", host.binary())
 	t.Setenv("KREW_DEFAULT_INDEX_URI", index)
@@ -276,6 +289,18 @@ func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testi
 	}
 }
 
+// release.yml's krew-index job runs again alone when it failed, also after its push went
+// through.
+func TestPushingAManifestTheIndexHoldsLeavesTheIndexAsItIs(t *testing.T) {
+	index := newIndex(t)
+	pushManifest(t, index, "https://archives.invalid", "v0.0.1")
+	head := indexHead(t, index)
+	pushManifest(t, index, "https://archives.invalid", "v0.0.1")
+	if again := indexHead(t, index); again != head {
+		t.Errorf("the second push moved the index from %s to %s", head, again)
+	}
+}
+
 // krewRoot points krew at a root of its own for the platform and returns the root.
 func krewRoot(t *testing.T, p platform) string {
 	t.Helper()
@@ -289,9 +314,7 @@ func krewRoot(t *testing.T, p platform) string {
 
 func krew(t *testing.T, args ...string) {
 	t.Helper()
-	if out, err := harness.Command("kubectl", append([]string{"krew"}, args...)...); err != nil {
-		t.Fatalf("kubectl krew %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
+	harness.Run(t, "kubectl", append([]string{"krew"}, args...)...)
 }
 
 // krewInstall installs the plugin for the platform from dist/'s manifest and archive
@@ -314,9 +337,12 @@ func krewInstallOnPath(t *testing.T) string {
 }
 
 // newIndex makes the repository that stands in for the krew index, with a first
-// commit, and returns its path.
+// commit, and returns its path. From here on git reads no configuration of the
+// developer's.
 func newIndex(t *testing.T) string {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	index, seed := filepath.Join(t.TempDir(), "krew-index.git"), t.TempDir()
 	for _, args := range [][]string{
 		{"init", "--quiet", "--bare", "--initial-branch=main", index},
@@ -325,11 +351,15 @@ func newIndex(t *testing.T) string {
 			"commit", "--quiet", "--allow-empty", "-m", "first commit"},
 		{"-C", seed, "push", "--quiet", "origin", "HEAD:main"},
 	} {
-		if out, err := harness.Command("git", args...); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
+		harness.Run(t, "git", args...)
 	}
 	return index
+}
+
+// indexHead is the commit the index's branch points at.
+func indexHead(t *testing.T, index string) string {
+	t.Helper()
+	return strings.TrimSpace(harness.Run(t, "git", "--git-dir", index, "rev-parse", "main"))
 }
 
 var (
@@ -355,31 +385,38 @@ func pushManifest(t *testing.T, index, server, version string) {
 	t.Setenv("KREW_INDEX_URL", "file://"+index)
 	t.Setenv("KREW_INDEX_DEPLOY_KEY", "a file URL needs no key")
 	t.Setenv("VERSION", version)
-	if out, err := harness.Command("bash", pushScript, file); err != nil {
-		t.Fatalf("%s: %v\n%s", pushScript, err, out)
-	}
+	harness.Run(t, "bash", pushScript, file)
 }
 
-// manifestVersion reads the version krew shows for the plugin out of the manifest.
-func manifestVersion(t *testing.T) string {
+// krewManifest is what the tests read of dist/'s krew manifest: the version krew shows
+// for the plugin and, per platform, where krew downloads its archive from.
+type krewManifest struct {
+	Spec struct {
+		Version   string `json:"version"`
+		Platforms []struct {
+			URI      string `json:"uri"`
+			Selector struct {
+				MatchLabels map[string]string `json:"matchLabels"`
+			} `json:"selector"`
+		} `json:"platforms"`
+	} `json:"spec"`
+}
+
+func readManifest(t *testing.T) krewManifest {
 	t.Helper()
 	f, err := os.Open(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	var parsed struct {
-		Spec struct {
-			Version string `json:"version"`
-		} `json:"spec"`
-	}
+	var parsed krewManifest
 	if err := yaml.NewYAMLOrJSONDecoder(f, 4096).Decode(&parsed); err != nil {
 		t.Fatalf("reading the krew manifest: %v", err)
 	}
 	if parsed.Spec.Version == "" {
 		t.Fatal("the krew manifest names no version")
 	}
-	return parsed.Spec.Version
+	return parsed
 }
 
 // checksums reads dist/checksums.txt into a map from file name to SHA-256.
@@ -419,8 +456,8 @@ func sha256Of(t *testing.T, path string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// entry is a file in an archive; owner and content are read from a tar only, since a
-// zip records no owner.
+// entry is a file in an archive; owner and content are read from a tar only: a zip
+// records no owner, and no test reads the content of a zip's file.
 type entry struct {
 	name, owner string
 	content     []byte

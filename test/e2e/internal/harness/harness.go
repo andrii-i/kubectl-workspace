@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,6 +39,17 @@ func RequireTools(tools ...string) error {
 // Command runs name with args and returns its combined output.
 func Command(name string, args ...string) (string, error) {
 	return CommandWithStdin("", name, args...)
+}
+
+// Run runs name with args and returns its combined output; a failure ends the test with
+// the command line and what the command printed.
+func Run(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	out, err := Command(name, args...)
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return out
 }
 
 // Output runs name with args and returns its stdout alone; stderr goes into the error.
