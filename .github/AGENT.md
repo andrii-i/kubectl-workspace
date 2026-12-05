@@ -29,18 +29,20 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
   -> lint.yml, test.yml, e2e.yml: the checks every pull request runs
   -> release: the tag, in the job's checkout only, then goreleaser release --clean
       -> dist/: archives, checksums.txt, krew/workspace.yaml, kept as the run's dist artifact
-      -> the GitHub release with the archives; GitHub creates the tag on the released commit
+      -> a draft release with the archives, published as the job's last step; GitHub
+         creates the tag on the released commit then
   -> attest: build provenance for the archives in checksums.txt
   -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
      jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
 ```
 
-Nothing is public before GoReleaser publishes the release, so a run that failed earlier
-is started again with the same version. A failure while the archives upload leaves a
-draft release behind, to delete by hand. Once the release is published its version is
-taken, and the `release` job refuses a tag that exists. The `attest` and `krew-index`
-jobs come after it and read the run's `dist` artifact, which is kept for seven days, so
-one that failed is run again alone with "Re-run failed jobs".
+Nothing is public before the `release` job's last step publishes the draft, so a run
+that failed earlier is started again with the same version, and GoReleaser replaces the
+draft it left. Once the release is published its version is taken, and the `release`
+job refuses a tag that exists. The `attest` and `krew-index` jobs come after it and read
+the run's `dist` artifact, which is kept for 30 days, so one that failed is run again
+alone with "Re-run failed jobs". "Re-run all jobs" does not get there: it stops in
+`validate` on the tag.
 
 A dry run goes through the same checks and builds the same archives under the version
 without publishing, from main or any other branch:
@@ -66,18 +68,17 @@ kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index
 kubectl krew install jupyter-infra/workspace
 ```
 
-The `krew-index` job pushes to its default branch with a deploy key. The setup is done
-once:
+The `krew-index` job pushes to its default branch with a deploy key. That takes three
+steps, once:
 
-- The repository is public and has a first commit.
-- The key pair comes from `ssh-keygen -t ed25519 -N '' -f krew-index-key`. The public
-  half is a deploy key of the krew index with write access, added on that repository's
-  settings page. A key added with `gh repo deploy-key add` disappears when the CLI's
-  authorization is revoked.
-- This repository has the environment `krew-index`, with `main` as its only deployment
-  branch and the private half of the key as its secret `KREW_INDEX_DEPLOY_KEY`. Only the
-  `krew-index` job names the environment, so a workflow on another branch cannot read
-  the key.
+- Create the repository as public, with a first commit.
+- Create a key pair with `ssh-keygen -t ed25519 -N '' -f krew-index-key` and add the
+  public half as a deploy key with write access on the krew index's settings page. A key
+  added with `gh repo deploy-key add` disappears when the CLI's authorization is revoked.
+- In this repository create the environment `krew-index` with `main` as its only
+  deployment branch, so a workflow on another branch cannot read the key, and add the
+  private half as its secret `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the
+  environment, so the other jobs of a release never receive the key.
 
 ## Testing a release locally
 
@@ -86,12 +87,14 @@ publishing, and runs the suite in `test/e2e/release` on it; `make release-snapsh
 builds alone. To try the built plugin by hand, in a krew root of its own:
 
 ```
-export KREW_ROOT=$(mktemp -d) PATH="$KREW_ROOT/bin:$PATH"
+export KREW_ROOT=$(mktemp -d)
+export PATH="$KREW_ROOT/bin:$PATH"
 kubectl krew install --manifest=dist/krew/workspace.yaml --archive=dist/kubectl-workspace_darwin_arm64.tar.gz
 kubectl workspace --version
 ```
 
-`KREW_OS` and `KREW_ARCH` select another platform's entry of the manifest.
+The archive is the one of this machine's platform, here an Apple silicon Mac. `KREW_OS`
+and `KREW_ARCH` select another platform's entry of the manifest.
 
 ## Testing workflow changes
 
