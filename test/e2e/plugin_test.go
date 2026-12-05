@@ -60,10 +60,8 @@ func startRig() (string, func(), error) {
 	if tool == "" {
 		tool = "docker"
 	}
-	for _, bin := range []string{tool, "ssh", "sftp", "go"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			return "", nil, fmt.Errorf("%s is not on PATH", bin)
-		}
+	if err := harness.RequireTools(tool, "ssh", "sftp", "go"); err != nil {
+		return "", nil, err
 	}
 	sidecarImage, workspaceImage, err := harness.Images()
 	if err != nil {

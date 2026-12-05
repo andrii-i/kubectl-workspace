@@ -1,15 +1,11 @@
-# GoReleaser builds the release archives, the checksums and the krew manifest.
-# release.yml publishes them as a GitHub release and pushes the manifest to
-# jupyter-infra/krew-index; test.yml builds the same configuration as a snapshot on
-# every pull request.
+# release.yml publishes what this builds; test.yml builds it as a snapshot, without
+# publishing, on every pull request.
 version: 2
 
 project_name: kubectl-workspace
 
 builds:
-  - id: kubectl-workspace
-    main: ./cmd/kubectl-workspace
-    binary: kubectl-workspace
+  - main: ./cmd/kubectl-workspace
     env:
       - CGO_ENABLED=0
     goos:
@@ -26,8 +22,7 @@ builds:
       - -s -w -X main.version=v{{ .Version }}
 
 archives:
-  - id: default
-    formats:
+  - formats:
       - tar.gz
     format_overrides:
       - goos: windows
@@ -53,8 +48,8 @@ archives:
 checksum:
   name_template: checksums.txt
 
-# Read from the local history: until the release is published its tag exists only in
-# the release job's checkout, where the GitHub API cannot compare against it.
+# The release notes come from the local history: until the release is published its
+# tag exists only in the release job's checkout, where the GitHub API cannot see it.
 changelog:
   use: git
   sort: asc
@@ -65,15 +60,9 @@ release:
   # commit when the release is published.
   target_commitish: "{{ .Commit }}"
 
-# The manifest krew reads. Users add the index once with
-# `kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index.git`.
+# The krew manifest, written to dist/krew/workspace.yaml.
 krews:
   - name: workspace
-    repository:
-      git:
-        # release.yml sets both: the index repository and its deploy key.
-        url: "{{ .Env.KREW_INDEX_URL }}"
-        private_key: "{{ .Env.KREW_INDEX_DEPLOY_KEY }}"
     homepage: https://github.com/jupyter-infra/kubectl-workspace
     short_description: SSH and VS Code access to jupyter-k8s workspaces
     description: |
@@ -86,7 +75,9 @@ krews:
       Needs an OpenSSH client (ssh) on PATH. Once per cluster, install the SSH
       configuration entry:
         kubectl workspace ssh-config --write --context <context>
-      Then connect with `ssh <workspace>.<namespace>.<cluster>.jk8s` or
-      `kubectl workspace open <workspace>`.
-    # Pre-releases stay out of the index.
-    skip_upload: auto
+      Then connect:
+        ssh <workspace>.<namespace>.<cluster>.jk8s
+        kubectl workspace open <workspace>
+    # GoReleaser writes the manifest and release.yml pushes it to the krew index, in a job
+    # that can run again alone.
+    skip_upload: true

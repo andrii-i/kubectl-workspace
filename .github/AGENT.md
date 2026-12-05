@@ -5,20 +5,21 @@
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
 | `lint.yml` | push to main, PR, manual, and called by `release.yml` | golangci-lint |
-| `test.yml` | push to main, PR, manual, and called by `release.yml` | A `go mod tidy` drift check, the tests with the race detector on Linux, macOS and Windows, and the release build as a GoReleaser snapshot, nothing published, whose archives the release suite reads and installs with krew |
+| `test.yml` | push to main, PR, manual, and called by `release.yml` | A `go mod tidy` drift check, the tests with the race detector on Linux, macOS and Windows, and the release build as a GoReleaser snapshot, nothing published, which the suite in `test/e2e/release` checks |
 | `e2e.yml` | push to main, PR, manual, and called by `release.yml` | Two jobs: `ssh` and `sftp` through the plugin against the published sidecar and SSH server images in containers on the runner, and `ssh` through a Kind cluster with the operator, the auth middleware and Traefik, once on the oldest supported operator release and once on the latest |
-| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser: archives, checksums, the GitHub release and its tag, the krew manifest pushed to the index, and a build provenance attestation |
+| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser builds the archives and publishes the GitHub release with its tag; one job attests the archives and one pushes the krew manifest to the krew index |
 
 ## Artifacts
 
-One archive per platform, named `kubectl-workspace_<os>_<arch>.tar.gz` (`.zip` on
-Windows), each holding the binary, `LICENSE` and `README.md`, plus `checksums.txt`.
-Platforms: darwin and linux on amd64 and arm64, windows on amd64. The names carry no
-version, so `releases/latest/download/<name>` is one URL per platform across releases;
-the README's install command depends on it.
+A release holds one archive per platform, named `kubectl-workspace_<os>_<arch>.tar.gz`
+(`.zip` on Windows), and `checksums.txt` with their SHA-256 sums. Each archive holds the
+binary, `LICENSE` and `README.md`. The platforms are darwin and linux on amd64 and
+arm64, and windows on amd64. The names carry no version, so
+`releases/latest/download/<name>` is one URL per platform across releases; the README's
+install command depends on it.
 
-Version format: `vX.Y.Z`, or `vX.Y.Z-rc.N` for a release candidate, which becomes a
-GitHub pre-release and stays out of the krew index.
+A version is `vX.Y.Z`. With a suffix after a dash, such as `vX.Y.Z-rc.1`, the release
+becomes a GitHub pre-release and stays out of the krew index.
 
 ## Release Flow
 
@@ -26,59 +27,68 @@ GitHub pre-release and stays out of the krew index.
 gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Release > Run workflow)
   -> validate: the version format, no tag of that name yet, the run is on main
   -> lint.yml, test.yml, e2e.yml: the checks every pull request runs
-  -> release
-      -> the tag, in the job's checkout only
-      -> the deploy key can push to the krew index, unless the version is a pre-release
-      -> goreleaser release --clean
-          -> dist/: archives, checksums.txt, krew/workspace.yaml
-          -> the GitHub release with the archives; GitHub creates the tag on the released commit
-          -> jupyter-infra/krew-index: plugins/workspace.yaml, unless the version is a pre-release
-      -> actions/attest: build provenance for the archives
+  -> release: the tag, in the job's checkout only, then goreleaser release --clean
+      -> dist/: archives, checksums.txt, krew/workspace.yaml, kept as the run's dist artifact
+      -> the GitHub release with the archives; GitHub creates the tag on the released commit
+  -> attest: build provenance for the archives in checksums.txt
+  -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
+     jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
 ```
 
 Nothing is public before GoReleaser publishes the release, so a run that failed earlier
-is started again with the same version; a failure while the archives upload leaves a
-draft release behind, to delete by hand. Once the release is published its version is taken. When
-the push to the krew index is the step that failed, the archives are attested all the
-same, and the run's `dist` artifact holds `krew/workspace.yaml` to commit to the index
-as `plugins/workspace.yaml`.
+is started again with the same version. A failure while the archives upload leaves a
+draft release behind, to delete by hand. Once the release is published its version is
+taken, and the `release` job refuses a tag that exists. The `attest` and `krew-index`
+jobs come after it and read the run's `dist` artifact, which is kept for seven days, so
+one that failed is run again alone with "Re-run failed jobs".
 
-`-f dry_run=true` runs the same checks and builds the same archives under that version
-without publishing; it also runs from a branch other than main. The `dist` artifact of
-the run holds the archives, the checksums, the release notes and the krew manifest.
+A dry run goes through the same checks and builds the same archives under the version
+without publishing, from main or any other branch:
 
-The release notes list the commits since the previous tag. A release that follows its
-own release candidates therefore lists what changed since the last candidate; edit the
-notes on the release page when the full list matters.
+```
+gh workflow run release.yml --ref <branch> -f version=vX.Y.Z -f dry_run=true
+```
 
-Secret: `KREW_INDEX_DEPLOY_KEY`, the private half of a deploy key of
-`jupyter-infra/krew-index` with write access (`ssh-keygen -t ed25519 -N ''`, the public
-half under the index repository's deploy keys with "Allow write access"). The job's own
-`GITHUB_TOKEN` creates the release but cannot push to another repository. GoReleaser
-skips the push without failing when the key is empty, so the release job checks the key
-before anything is published.
+Its `dist` artifact holds the archives, the checksums, the release notes and the krew
+manifest.
 
-Users install from the index:
+The release notes list the subjects of the commits since the nearest tag before the
+released commit. When that tag is a candidate of the same release, the notes hold only
+what changed since the candidate; edit them on the release page when the full list
+matters.
+
+## Krew Index
+
+`jupyter-infra/krew-index` is the krew index users install the plugin from:
 
 ```
 kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index.git
 kubectl krew install jupyter-infra/workspace
 ```
 
-Publishing to the central krew-index is a follow-up to consider once the plugin has
-matured; the plugin name would then be reviewed against krew's naming guide.
+The `krew-index` job pushes to its default branch with a deploy key. The setup is done
+once:
+
+- The repository is public and has a first commit.
+- The key pair comes from `ssh-keygen -t ed25519 -N '' -f krew-index-key`. The public
+  half is a deploy key of the krew index with write access, added on that repository's
+  settings page. A key added with `gh repo deploy-key add` disappears when the CLI's
+  authorization is revoked.
+- This repository has the environment `krew-index`, with `main` as its only deployment
+  branch and the private half of the key as its secret `KREW_INDEX_DEPLOY_KEY`. Only the
+  `krew-index` job names the environment, so a workflow on another branch cannot read
+  the key.
 
 ## Testing a release locally
 
-`make release-snapshot` runs GoReleaser without publishing and leaves the archives and
-the krew manifest in `dist/`. `make test-e2e-release` checks them: the archive of every
-platform and what it holds, a krew install of every platform from the manifest, and the
-installed plugin run through `kubectl`. To try the result by hand:
+`make test-e2e-release` builds the snapshot into `dist/` with GoReleaser, without
+publishing, and runs the suite in `test/e2e/release` on it; `make release-snapshot`
+builds alone. To try the built plugin by hand, in a krew root of its own:
 
 ```
+export KREW_ROOT=$(mktemp -d) PATH="$KREW_ROOT/bin:$PATH"
 kubectl krew install --manifest=dist/krew/workspace.yaml --archive=dist/kubectl-workspace_darwin_arm64.tar.gz
 kubectl workspace --version
-kubectl krew uninstall workspace
 ```
 
 `KREW_OS` and `KREW_ARCH` select another platform's entry of the manifest.
@@ -89,7 +99,9 @@ kubectl krew uninstall workspace
 tested by the PR that carries it; `test.yml`'s snapshot build also exercises
 `.goreleaser.yaml` on every PR. `release.yml` runs only when started by hand, and GitHub
 starts a workflow by hand only once the file is on the default branch; test a change to
-it with a dry run from the branch that carries the change. The Makefile
+it with a dry run from the branch that carries the change. A dry run stops before the
+release is published, attested and pushed to the krew index: a release candidate goes
+through the first two and leaves the krew index alone. The Makefile
 pins what the end-to-end rigs run against: the sidecar image
 and the SSH server image (`E2E_SIDECAR_IMAGE`, `E2E_SSH_SERVER_IMAGE`, bumped
 together) and the cert-manager and Traefik chart versions. The Kind job lists the
@@ -97,4 +109,4 @@ operator versions it runs on in its matrix; the auth middleware image in
 `test/e2e/testdata/kind/authmiddleware.yaml` takes the operator version when the
 Makefile applies it. `e2e.yml` pins the kind binary. `lint.yml` pins the golangci-lint
 version; `.golangci.yml` is in its v2 format. `.tool-versions` pins GoReleaser for
-`test.yml` and `release.yml`; `test.yml` pins krew.
+`test.yml` and `release.yml`; `test.yml` pins krew and its checksum.

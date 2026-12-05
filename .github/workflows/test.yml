@@ -58,13 +58,13 @@ jobs:
 
       - name: Install krew
         run: |
-          curl -fsSL https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz | tar -xz -C "$RUNNER_TEMP"
-          sudo mv "$RUNNER_TEMP/krew-linux_amd64" /usr/local/bin/kubectl-krew
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz
+          echo "5d5a221fffdf331d1c5c68d9917530ecd102e0def5b5a6d62eeed1c404efb28a  krew-linux_amd64.tar.gz" | sha256sum --check
+          tar -xzf krew-linux_amd64.tar.gz
+          sudo mv krew-linux_amd64 /usr/local/bin/kubectl-krew
 
-      # The cross-compile is the release build itself, without publishing, so a
-      # release never meets a configuration no pull request has built.
-      - name: Build the release archives and the krew manifest
-        run: make release-snapshot
-
-      - name: Check the archives and install the plugin from them with krew
+      # The cross-compile is the release build itself, short of publishing: the
+      # archives and the krew manifest a release would ship.
+      - name: Build the release archives and install the plugin from them with krew
         run: make test-e2e-release

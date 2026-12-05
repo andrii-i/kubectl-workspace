@@ -6,25 +6,33 @@ Distributed under the terms of the MIT license
 */
 
 // Package release checks what a release hands to users: the archives GoReleaser
-// writes into dist/ and the krew manifest next to them. `make release-snapshot`
-// builds both without publishing; this package reads the archives, installs the
-// plugin from the manifest with krew for every platform, and runs the one for this
-// machine through kubectl.
+// writes into dist/, the krew manifest next to them, and the krew index the release
+// workflow pushes that manifest to. `make test-e2e-release` builds them as a snapshot,
+// without publishing; this package reads the archives, installs the plugin from the
+// manifest with krew for every platform, runs the one for this machine through
+// kubectl, and has krew install and upgrade it from an index the workflow's push
+// script filled.
 package release
 
 import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -32,32 +40,41 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/jupyter-infra/kubectl-workspace/internal/sshconfig"
 	"github.com/jupyter-infra/kubectl-workspace/internal/testutil"
 	"github.com/jupyter-infra/kubectl-workspace/test/e2e/internal/harness"
 )
 
 const (
 	plugin  = "kubectl-workspace"
+	linux   = "linux"
 	windows = "windows"
+	// rootOwner is how an archive entry's owner reads when user and group are root.
+	rootOwner = "root(0):root(0)"
 )
 
-// dist is GoReleaser's output directory at the module root; manifest is the krew
-// manifest inside it.
+// dist is GoReleaser's output directory at the module root, manifest the krew
+// manifest inside it, and pushScript what release.yml runs to push that manifest to
+// the krew index.
 var (
-	dist     = filepath.Join("..", "..", "..", "dist")
-	manifest = filepath.Join(dist, "krew", "workspace.yaml")
+	dist       = filepath.Join("..", "..", "..", "dist")
+	manifest   = filepath.Join(dist, "krew", "workspace.yaml")
+	pushScript = filepath.Join("..", "..", "..", ".github", "scripts", "push-krew-manifest.sh")
 )
 
 // platform is an operating system and architecture a release ships for.
 type platform struct{ os, arch string }
 
-var platforms = []platform{
-	{"darwin", "amd64"},
-	{"darwin", "arm64"},
-	{"linux", "amd64"},
-	{"linux", "arm64"},
-	{windows, "amd64"},
-}
+var (
+	platforms = []platform{
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{linux, "amd64"},
+		{linux, "arm64"},
+		{windows, "amd64"},
+	}
+	host = platform{runtime.GOOS, runtime.GOARCH}
+)
 
 func (p platform) String() string { return p.os + "_" + p.arch }
 
@@ -79,14 +96,14 @@ func (p platform) binary() string {
 }
 
 func TestMain(m *testing.M) {
-	for _, bin := range []string{"kubectl", "kubectl-krew"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			fmt.Fprintf(os.Stderr, "release rig: %s is not on PATH\n", bin)
-			os.Exit(1)
+	err := harness.RequireTools("kubectl", "kubectl-krew", "git", "bash")
+	if err == nil {
+		if _, err = os.Stat(manifest); err != nil {
+			err = fmt.Errorf("%w; run the suite through `make test-e2e-release`", err)
 		}
 	}
-	if _, err := os.Stat(manifest); err != nil {
-		fmt.Fprintf(os.Stderr, "release rig: %v; run `make release-snapshot` first\n", err)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "release rig:", err)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
@@ -114,8 +131,8 @@ func TestDistHoldsOneArchivePerPlatformWithItsChecksum(t *testing.T) {
 	}
 
 	sums := checksums(t)
-	if len(sums) != len(want) {
-		t.Errorf("checksums.txt lists %d files, want the %d archives", len(sums), len(want))
+	if listed := slices.Sorted(maps.Keys(sums)); !slices.Equal(listed, want) {
+		t.Errorf("checksums.txt lists %v, want %v", listed, want)
 	}
 	for _, p := range platforms {
 		name := filepath.Base(p.archive())
@@ -128,14 +145,9 @@ func TestDistHoldsOneArchivePerPlatformWithItsChecksum(t *testing.T) {
 func TestEachArchiveHoldsTheBinaryTheLicenseAndTheReadme(t *testing.T) {
 	for _, p := range platforms {
 		t.Run(p.String(), func(t *testing.T) {
-			entries := archiveEntries(t, p.archive())
 			var names []string
-			for _, e := range entries {
+			for _, e := range archiveEntries(t, p.archive()) {
 				names = append(names, e.name)
-				// Unpacked with sudo, tar keeps the uid and gid the archive names.
-				if e.uid != 0 || e.gid != 0 {
-					t.Errorf("%s belongs to uid %d, gid %d in the archive, want root", e.name, e.uid, e.gid)
-				}
 			}
 			slices.Sort(names)
 			if want := []string{"LICENSE", "README.md", p.binary()}; !slices.Equal(names, want) {
@@ -145,11 +157,48 @@ func TestEachArchiveHoldsTheBinaryTheLicenseAndTheReadme(t *testing.T) {
 	}
 }
 
+// Unpacked with sudo, tar gives a file to the local user and group the archive names,
+// and to the ids it records where the machine has no such name.
+func TestTarArchivesGiveTheirFilesToRoot(t *testing.T) {
+	for _, p := range platforms {
+		// A zip records no owner.
+		if p.os == windows {
+			continue
+		}
+		t.Run(p.String(), func(t *testing.T) {
+			for _, e := range archiveEntries(t, p.archive()) {
+				if e.owner != rootOwner {
+					t.Errorf("%s belongs to %s in the archive, want %s", e.name, e.owner, rootOwner)
+				}
+			}
+		})
+	}
+}
+
+// A binary linked against the build machine's C library starts only where that
+// library exists at the same version or a later one.
+func TestLinuxBinariesAreStaticallyLinked(t *testing.T) {
+	for _, p := range platforms {
+		if p.os != linux {
+			continue
+		}
+		t.Run(p.String(), func(t *testing.T) {
+			binary, err := elf.NewFile(bytes.NewReader(archiveFile(t, p.archive(), p.binary())))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, segment := range binary.Progs {
+				if segment.Type == elf.PT_INTERP {
+					t.Error("the binary asks for a dynamic loader")
+				}
+			}
+		})
+	}
+}
+
 func TestKrewInstallsThePluginForEveryPlatform(t *testing.T) {
 	for _, p := range platforms {
 		t.Run(p.String(), func(t *testing.T) {
-			t.Setenv("KREW_OS", p.os)
-			t.Setenv("KREW_ARCH", p.arch)
 			link := krewInstall(t, p)
 			if _, err := os.Stat(link); err != nil {
 				t.Errorf("krew's link does not lead to the plugin binary: %v", err)
@@ -169,17 +218,79 @@ func TestKubectlRunsThePluginKrewInstalledAtTheManifestVersion(t *testing.T) {
 	}
 }
 
-// krew's link is the path that stays valid: the store directory behind it carries
-// the version in its name and is removed by `kubectl krew upgrade`.
+// krew's link stays valid across `kubectl krew upgrade`; the store directory behind
+// it, named after the version, does not. Linux reports the store path as the running
+// binary's own and macOS the link, so the plugin is also started by the store path.
 func TestThePluginKrewInstalledWritesKrewsLinkIntoTheEntry(t *testing.T) {
 	link := krewInstallOnPath(t)
-	kubeconfig := testutil.Kubeconfig{Server: "https://127.0.0.1:1"}.Write(t)
-	entry, err := harness.Output("kubectl", "workspace", "ssh-config", "--kubeconfig", kubeconfig, "--context", testutil.Context)
+	store, err := filepath.EvalSymlinks(link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(entry, "ProxyCommand "+link+" connect ") {
-		t.Errorf("the entry does not run krew's link %s:\n%s", link, entry)
+	kubeconfig := testutil.Kubeconfig{Server: "https://127.0.0.1:1"}.Write(t)
+	want := "ProxyCommand " + sshconfig.ShellQuote(link) + " connect "
+	for _, command := range [][]string{{"kubectl", "workspace"}, {store}} {
+		args := append(command[1:], "ssh-config", "--kubeconfig", kubeconfig, "--context", testutil.Context)
+		entry, err := harness.Output(command[0], args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(entry, want) {
+			t.Errorf("started as %q, the plugin's entry does not run krew's link %s:\n%s", command, link, entry)
+		}
+	}
+}
+
+// The index is a local repository and the archives come from a local server; the
+// script that fills the index is the one release.yml runs.
+func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testing.T) {
+	archives := httptest.NewServer(http.FileServer(http.Dir(dist)))
+	t.Cleanup(archives.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	index := newIndex(t)
+	link := filepath.Join(krewRoot(t, host), "bin", host.binary())
+	t.Setenv("KREW_DEFAULT_INDEX_URI", index)
+
+	pushManifest(t, index, archives.URL, "v0.0.1")
+	krew(t, "install", "workspace")
+	installed, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pushManifest(t, index, archives.URL, "v0.0.2")
+	krew(t, "upgrade", "workspace")
+	upgraded, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded == installed {
+		t.Fatalf("krew's link still leads to %s after the upgrade", installed)
+	}
+	if _, err := os.Stat(installed); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the binary of the version before the upgrade is still there (%v)", err)
+	}
+	if _, err := harness.Output(link, "--version"); err != nil {
+		t.Errorf("krew's link does not run the plugin after the upgrade: %v", err)
+	}
+}
+
+// krewRoot points krew at a root of its own for the platform and returns the root.
+func krewRoot(t *testing.T, p platform) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("KREW_ROOT", root)
+	t.Setenv("KREW_OS", p.os)
+	t.Setenv("KREW_ARCH", p.arch)
+	t.Setenv("KREW_NO_UPGRADE_CHECK", "1")
+	return root
+}
+
+func krew(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := harness.Command("kubectl", append([]string{"krew"}, args...)...); err != nil {
+		t.Fatalf("kubectl krew %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 }
 
@@ -187,13 +298,8 @@ func TestThePluginKrewInstalledWritesKrewsLinkIntoTheEntry(t *testing.T) {
 // into a krew root of its own and returns the link krew made to the plugin binary.
 func krewInstall(t *testing.T, p platform) string {
 	t.Helper()
-	root := t.TempDir()
-	t.Setenv("KREW_ROOT", root)
-	t.Setenv("KREW_NO_UPGRADE_CHECK", "1")
-	out, err := harness.Command("kubectl", "krew", "install", "--manifest="+manifest, "--archive="+p.archive())
-	if err != nil {
-		t.Fatalf("krew install: %v\n%s", err, out)
-	}
+	root := krewRoot(t, p)
+	krew(t, "install", "--manifest="+manifest, "--archive="+p.archive())
 	return filepath.Join(root, "bin", p.binary())
 }
 
@@ -201,10 +307,57 @@ func krewInstall(t *testing.T, p platform) string {
 // first on PATH, under a HOME without an SSH configuration, and returns krew's link.
 func krewInstallOnPath(t *testing.T) string {
 	t.Helper()
-	link := krewInstall(t, platform{runtime.GOOS, runtime.GOARCH})
+	link := krewInstall(t, host)
 	t.Setenv("PATH", filepath.Dir(link)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	return link
+}
+
+// newIndex makes the repository that stands in for the krew index, with a first
+// commit, and returns its path.
+func newIndex(t *testing.T) string {
+	t.Helper()
+	index, seed := filepath.Join(t.TempDir(), "krew-index.git"), t.TempDir()
+	for _, args := range [][]string{
+		{"init", "--quiet", "--bare", "--initial-branch=main", index},
+		{"clone", "--quiet", index, seed},
+		{"-C", seed, "-c", "user.name=release suite", "-c", "user.email=suite@example.com",
+			"commit", "--quiet", "--allow-empty", "-m", "first commit"},
+		{"-C", seed, "push", "--quiet", "origin", "HEAD:main"},
+	} {
+		if out, err := harness.Command("git", args...); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	return index
+}
+
+var (
+	manifestVersionLine = regexp.MustCompile(`(?m)^( *version:).*$`)
+	manifestURIPrefix   = regexp.MustCompile(`(?m)^( *uri:).*/`)
+)
+
+// pushManifest runs release.yml's push script against the index, on a copy of dist/'s
+// manifest that carries the version and takes the archives from the server.
+func pushManifest(t *testing.T, index, server, version string) {
+	t.Helper()
+	built, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := manifestVersionLine.ReplaceAll(built, []byte("${1} "+version))
+	rewritten = manifestURIPrefix.ReplaceAll(rewritten, []byte("${1} "+server+"/"))
+	file := filepath.Join(t.TempDir(), "workspace.yaml")
+	if err := os.WriteFile(file, rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RUNNER_TEMP", t.TempDir())
+	t.Setenv("KREW_INDEX_URL", "file://"+index)
+	t.Setenv("KREW_INDEX_DEPLOY_KEY", "a file URL needs no key")
+	t.Setenv("VERSION", version)
+	if out, err := harness.Command("bash", pushScript, file); err != nil {
+		t.Fatalf("%s: %v\n%s", pushScript, err, out)
+	}
 }
 
 // manifestVersion reads the version krew shows for the plugin out of the manifest.
@@ -266,13 +419,14 @@ func sha256Of(t *testing.T, path string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-// entry is a file in an archive with its owner; a zip records none, which reads as 0.
+// entry is a file in an archive; owner and content are read from a tar only, since a
+// zip records no owner.
 type entry struct {
-	name     string
-	uid, gid int
+	name, owner string
+	content     []byte
 }
 
-// archiveEntries lists the files of a .tar.gz or .zip archive.
+// archiveEntries reads the files of a .tar.gz or .zip archive.
 func archiveEntries(t *testing.T, path string) []entry {
 	t.Helper()
 	var entries []entry
@@ -305,6 +459,23 @@ func archiveEntries(t *testing.T, path string) []entry {
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries = append(entries, entry{name: header.Name, uid: header.Uid, gid: header.Gid})
+		content, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := fmt.Sprintf("%s(%d):%s(%d)", header.Uname, header.Uid, header.Gname, header.Gid)
+		entries = append(entries, entry{name: header.Name, owner: owner, content: content})
 	}
+}
+
+// archiveFile returns the content of one file of a .tar.gz archive.
+func archiveFile(t *testing.T, path, name string) []byte {
+	t.Helper()
+	for _, e := range archiveEntries(t, path) {
+		if e.name == name {
+			return e.content
+		}
+	}
+	t.Fatalf("%s holds no %s", path, name)
+	return nil
 }

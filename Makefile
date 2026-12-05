@@ -121,5 +121,5 @@ release-snapshot: ## Build the release archives, checksums and krew manifest int
 	goreleaser release --snapshot --clean
 
 .PHONY: test-e2e-release
-test-e2e-release: ## Check the archives in dist/ and install the plugin from them with krew (after release-snapshot; needs kubectl and krew).
+test-e2e-release: release-snapshot ## Build the snapshot, check its archives and have krew install and upgrade the plugin from them (needs goreleaser, kubectl and krew).
 	go test -tags e2e -count=1 -timeout 10m -v ./test/e2e/release/

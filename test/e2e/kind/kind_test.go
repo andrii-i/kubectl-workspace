@@ -71,10 +71,8 @@ func TestMain(m *testing.M) {
 }
 
 func startRig() (*rig, error) {
-	for _, bin := range []string{"kubectl", "ssh", "sftp", "go"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			return &rig{}, fmt.Errorf("%s is not on PATH", bin)
-		}
+	if err := harness.RequireTools("kubectl", "ssh", "sftp", "go"); err != nil {
+		return &rig{}, err
 	}
 	cluster := os.Getenv("E2E_KIND_CLUSTER")
 	if cluster == "" {

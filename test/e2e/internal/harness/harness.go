@@ -3,9 +3,9 @@ Copyright (c) Amazon Web Services
 Distributed under the terms of the MIT license
 */
 
-// Package harness holds what the end-to-end suites share: commands with a timeout,
-// a free loopback port, the plugin build, polling, and ssh and sftp runs through an
-// ssh_config file.
+// Package harness holds what the end-to-end suites share: the check for the tools a
+// rig needs, commands with a timeout, a free loopback port, the plugin build, polling,
+// and ssh and sftp runs through an ssh_config file.
 package harness
 
 import (
@@ -24,6 +24,16 @@ const (
 	commandTimeout = 5 * time.Minute
 	sessionTimeout = 60 * time.Second
 )
+
+// RequireTools reports the first of the tools that is not on PATH.
+func RequireTools(tools ...string) error {
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			return fmt.Errorf("%s is not on PATH", tool)
+		}
+	}
+	return nil
+}
 
 // Command runs name with args and returns its combined output.
 func Command(name string, args ...string) (string, error) {

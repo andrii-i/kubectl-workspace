@@ -119,9 +119,9 @@ the operator's dependency graph out of this binary.
 
 - Go 1.26+
 - golangci-lint v2.12+
-- For the end-to-end suites: a container tool (docker, or finch on a Mac), `ssh` and
+- For the two end-to-end rigs: a container tool (docker, or finch on a Mac), `ssh` and
   `sftp`; the Kind suite also needs `kind`, `helm` and `kubectl`
-- GoReleaser, for `make release-snapshot`; `kubectl` and krew, for `make test-e2e-release`
+- For `make test-e2e-release`: GoReleaser, `kubectl` and krew
 
 ### Common Tasks
 
@@ -133,8 +133,8 @@ the operator's dependency graph out of this binary.
   `make test-e2e-kind` per run, with `CONTAINER_TOOL=finch` on a Mac
 - Lint: `make lint`, with fixes `make lint-fix`
 - Dependencies: `make deps`
-- Release archives and the krew manifest, locally and unpublished: `make release-snapshot`,
-  then `make test-e2e-release` to check them and install the plugin from them with krew
+- Release archives and the krew manifest, locally and unpublished: `make release-snapshot`;
+  `make test-e2e-release` builds them and runs `test/e2e/release` on them
 - Run against a sidecar without a cluster: `bin/kubectl-workspace connect --stdio
   --url ws://127.0.0.1:18080/ <alias>` (`--url` is hidden from `--help`; it skips the
   operator, and a `token` query parameter, if present, travels in the `Authorization`
@@ -172,12 +172,16 @@ cluster-level pieces at the versions pinned in the Makefile; the suite applies
 release the README supports and on the latest (`E2E_OPERATOR_CHART_VERSION`); the
 auth middleware image follows the operator version.
 
-`test/e2e/release` checks what a release hands to users, built by `make release-snapshot`
-into `dist/`: one archive per platform holding the binary, `LICENSE` and `README.md`,
-owned by root; `checksums.txt` listing them; a krew install of every platform from the
-manifest (`KREW_OS`, `KREW_ARCH`) into a krew root of the test's own; and the plugin
-krew installed for this machine, run through `kubectl`, reporting the manifest's version
-and writing krew's link, not the versioned directory behind it, into the SSH entry.
+`test/e2e/release` checks what a release hands to users, on the snapshot `make
+test-e2e-release` builds into `dist/`. It reads the archives: one per platform, each
+holding the binary, `LICENSE` and `README.md` owned by root, the Linux binaries
+statically linked, and `checksums.txt` listing them. It has krew install every platform
+from the manifest (`KREW_OS`, `KREW_ARCH`). It runs the plugin krew installed for this
+machine through `kubectl`, which reports the manifest's version and writes krew's link,
+not the versioned directory behind it, into the SSH entry. And it has krew install and
+upgrade the plugin from a krew index in a local repository, filled by
+`.github/scripts/push-krew-manifest.sh`, the script the release workflow runs. Every
+krew root is the test's own.
 
 When adding a test:
 
