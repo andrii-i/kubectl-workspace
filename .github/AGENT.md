@@ -37,15 +37,20 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
      jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
 ```
 
-The release and its tag are not public before the `publish` job. When a job fails, "Re-run failed jobs" runs
-it again with the jobs after it: `release` builds again and GoReleaser replaces the
-draft it left, and `attest`, `publish` and `krew-index` read what the `release` job
-left, the draft's id and the run's `dist` artifact, which is kept for 30 days. A new run
-with the same version works as well until the release is published. It replaces the
-draft, and `publish` in the earlier run then finds no draft under its id, so a version
-is published from one run only. Once the release is published its version is taken:
-`validate` stops a new run and "Re-run all jobs" on the tag. `krew-index` leaves the
-index as it is when the index holds a later version, so it can run again at any time.
+The release and its tag are not public before the `publish` job. When a job fails,
+"Re-run failed jobs" runs it again with the jobs after it: `release` builds again and
+GoReleaser replaces the draft it left, and `attest`, `publish` and `krew-index` read what
+the `release` job left, the draft's id and the run's `dist` artifact, which is kept for
+30 days. A new run with the same version works as well until the release is published.
+It replaces the draft, and `publish` in the earlier run then finds no draft under its
+id, so a version is published from one run only. Once the release is published its
+version is taken: `validate` stops a new run and "Re-run all jobs" on the tag.
+`krew-index` leaves the index as it is when the index holds a later version, so it can
+run again at any time.
+
+The workflow creates the release itself. A draft release made by hand for the same tag
+stops the `release` job until that draft is deleted, because the job could not tell
+which of the two drafts to publish.
 
 A dry run goes through the same checks and builds the same archives under the version
 without publishing, from main or any other branch:

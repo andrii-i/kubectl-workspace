@@ -122,15 +122,21 @@ jobs:
 
       # The publish job publishes the draft by its id. A run that builds the version again
       # replaces the draft with one under another id, so this run then publishes nothing.
+      # GoReleaser replaces a draft by its title, so one made by hand can carry the tag too.
       - name: Read the draft's id
         id: draft
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          id=$(gh release view "$GORELEASER_CURRENT_TAG" --json databaseId --jq .databaseId)
-          echo "id=$id" >> "$GITHUB_OUTPUT"
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft and .tag_name == env.GORELEASER_CURRENT_TAG) | .id')
+          count=$(grep -c . <<< "$ids" || true)
+          if [ "$count" != 1 ]; then
+            echo "::error::Expected one draft release with the tag $GORELEASER_CURRENT_TAG, found $count. Delete the drafts this run did not build and run the job again."
+            exit 1
+          fi
+          echo "id=$ids" >> "$GITHUB_OUTPUT"
 
       # The jobs below read the checksums and the krew manifest from it, and a dry run's
       # archives are in it to look at. Kept for as long as a job of this run can be run
