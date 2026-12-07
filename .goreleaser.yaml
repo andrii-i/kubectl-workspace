@@ -56,8 +56,8 @@ changelog:
 
 release:
   prerelease: auto
-  # release.yml publishes the draft as its last step, and a run that failed before that
-  # step replaces the draft it left.
+  # release.yml publishes the draft in a job of its own, once the archives are attested;
+  # a run that builds the version again replaces the draft.
   draft: true
   replace_existing_draft: true
   # release.yml tags the commit in its checkout only; GitHub creates the tag on this

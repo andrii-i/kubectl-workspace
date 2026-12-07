@@ -69,12 +69,14 @@ jobs:
     uses: ./.github/workflows/e2e.yml
 
   release:
-    name: Release
+    name: Build the release
     needs: [lint, test, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
+    outputs:
+      draft_id: ${{ steps.draft.outputs.id }}
     env:
       # GoReleaser takes the tag to release from here: with a release candidate's tag
       # on the same commit it would otherwise pick the candidate.
@@ -103,8 +105,8 @@ jobs:
           version-file: .tool-versions
           install-only: true
 
-      # The tag is not pushed: GitHub creates it on this commit when the release is
-      # published, so a failure before that leaves nothing public.
+      # The tag is not pushed: GitHub creates it on this commit when the publish job
+      # publishes the release, so a run that fails before that leaves no tag behind.
       - name: Tag the commit
         run: git tag "$GORELEASER_CURRENT_TAG"
 
@@ -118,9 +120,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: goreleaser release --clean
 
-      # The two jobs below read the checksums and the krew manifest from it, and a
-      # dry run's archives are in it to look at. Kept for as long as a job of this run
-      # can be run again.
+      # The publish job publishes the draft by its id. A run that builds the version again
+      # replaces the draft with one under another id, so this run then publishes nothing.
+      - name: Read the draft's id
+        id: draft
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id=$(gh release view "$GORELEASER_CURRENT_TAG" --json databaseId --jq .databaseId)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      # The jobs below read the checksums and the krew manifest from it, and a dry run's
+      # archives are in it to look at. Kept for as long as a job of this run can be run
+      # again.
       - name: Keep what GoReleaser built
         uses: actions/upload-artifact@v7
         with:
@@ -135,17 +149,8 @@ jobs:
           # A job that runs again builds again.
           overwrite: true
 
-      # Publishing comes last: a job that fails above this step leaves a draft and no
-      # tag, and runs again, where GoReleaser replaces the draft.
-      - name: Publish the release
-        if: ${{ !inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release edit "$GORELEASER_CURRENT_TAG" --draft=false
-
-  # What follows the published release runs in jobs of its own: the release job cannot
-  # run a second time for a version, a job that failed here can.
+  # The release is not public before the publish job. Each job from here on can run
+  # again alone.
   attest:
     name: Attest the archives
     needs: release
@@ -156,7 +161,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Fetch the checksums of the released archives
+      - name: Fetch the checksums of the built archives
         uses: actions/download-artifact@v8
         with:
           name: dist
@@ -167,9 +172,24 @@ jobs:
         with:
           subject-checksums: dist/checksums.txt
 
+  publish:
+    name: Publish the release
+    needs: [release, attest]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT: repos/${{ github.repository }}/releases/${{ needs.release.outputs.draft_id }}
+        run: gh api --silent --method PATCH "$DRAFT" -F draft=false
+
   krew-index:
     name: Update the krew index
-    needs: release
+    needs: publish
     # Pre-releases stay out of the krew index.
     if: ${{ !inputs.dry_run && !contains(inputs.version, '-') }}
     runs-on: ubuntu-latest

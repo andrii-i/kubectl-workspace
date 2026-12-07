@@ -7,7 +7,7 @@
 | `lint.yml` | push to main, PR, manual, and called by `release.yml` | golangci-lint |
 | `test.yml` | push to main, PR, manual, and called by `release.yml` | A `go mod tidy` drift check, the tests with the race detector on Linux, macOS and Windows, and the release build as a GoReleaser snapshot, nothing published, which the suite in `test/e2e/release` checks |
 | `e2e.yml` | push to main, PR, manual, and called by `release.yml` | Two jobs: `ssh` and `sftp` through the plugin against the published sidecar and SSH server images in containers on the runner, and `ssh` through a Kind cluster with the operator, the auth middleware and Traefik, once on the oldest supported operator release and once on the latest |
-| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser builds the archives and publishes the GitHub release with its tag; one job attests the archives and one pushes the krew manifest to the krew index |
+| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser builds the archives into a draft release, and one job each attests the archives, publishes the release with its tag and pushes the krew manifest to the krew index |
 
 ## Artifacts
 
@@ -29,20 +29,23 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
   -> lint.yml, test.yml, e2e.yml: the checks every pull request runs
   -> release: the tag, in the job's checkout only, then goreleaser release --clean
       -> dist/: archives, checksums.txt, krew/workspace.yaml, kept as the run's dist artifact
-      -> a draft release with the archives, published as the job's last step; GitHub
-         creates the tag on the released commit then
+      -> a draft release with the archives
   -> attest: build provenance for the archives in checksums.txt
+  -> publish: the draft becomes the release, and GitHub creates the tag on the
+     released commit
   -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
      jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
 ```
 
-Nothing is public before the `release` job's last step publishes the draft, so a run
-that failed earlier is started again with the same version, and GoReleaser replaces the
-draft it left. Once the release is published its version is taken, and the `release`
-job refuses a tag that exists. The `attest` and `krew-index` jobs come after it and read
-the run's `dist` artifact, which is kept for 30 days, so one that failed is run again
-alone with "Re-run failed jobs". "Re-run all jobs" does not get there: it stops in
-`validate` on the tag.
+The release and its tag are not public before the `publish` job. When a job fails, "Re-run failed jobs" runs
+it again with the jobs after it: `release` builds again and GoReleaser replaces the
+draft it left, and `attest`, `publish` and `krew-index` read what the `release` job
+left, the draft's id and the run's `dist` artifact, which is kept for 30 days. A new run
+with the same version works as well until the release is published. It replaces the
+draft, and `publish` in the earlier run then finds no draft under its id, so a version
+is published from one run only. Once the release is published its version is taken:
+`validate` stops a new run and "Re-run all jobs" on the tag. `krew-index` leaves the
+index as it is when the index holds a later version, so it can run again at any time.
 
 A dry run goes through the same checks and builds the same archives under the version
 without publishing, from main or any other branch:
@@ -80,6 +83,9 @@ steps, once:
   private half as its secret `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the
   environment, so the other jobs of a release never receive the key.
 
+To update the index by hand, commit `krew/workspace.yaml` from the release run's `dist`
+artifact to the index as `plugins/workspace.yaml`.
+
 ## Testing a release locally
 
 `make test-e2e-release` builds the snapshot into `dist/` with GoReleaser, without
@@ -103,8 +109,8 @@ tested by the PR that carries it; `test.yml`'s snapshot build also exercises
 `.goreleaser.yaml` on every PR. `release.yml` runs only when started by hand, and GitHub
 starts a workflow by hand only once the file is on the default branch; test a change to
 it with a dry run from the branch that carries the change. A dry run stops before the
-release is published, attested and pushed to the krew index: a release candidate goes
-through the first two and leaves the krew index alone. The Makefile
+draft release, the attestation, the publishing and the krew index: a release candidate
+goes through the first three and leaves the krew index alone. The Makefile
 pins what the end-to-end rigs run against: the sidecar image
 and the SSH server image (`E2E_SIDECAR_IMAGE`, `E2E_SSH_SERVER_IMAGE`, bumped
 together) and the cert-manager and Traefik chart versions. The Kind job lists the
