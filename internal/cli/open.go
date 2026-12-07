@@ -29,9 +29,7 @@ type openOptions struct {
 	editor        string
 }
 
-// editorFor resolves an --editor value to the editor's display name. Each value
-// is also the editor's URL scheme: Cursor and Kiro open VS Code's link under their
-// own schemes.
+// editorFor resolves an --editor value to the editor's display name.
 func editorFor(value string) (string, error) {
 	switch value {
 	case editorVSCode:
