@@ -43,9 +43,12 @@ func TestOpenPrintOnlyPrintsTheLinkAndTheSSHCommand(t *testing.T) {
 	}
 }
 
+// wantEditors are the values --editor accepts.
+var wantEditors = []string{"vscode", "cursor", "kiro"}
+
 func TestOpenBuildsTheLinkForTheChosenEditor(t *testing.T) {
 	kubeconfig := staticKubeconfig(t)
-	for _, editor := range []string{"vscode", "cursor", "kiro"} {
+	for _, editor := range wantEditors {
 		stdout, err := run(t, "open", "--kubeconfig", kubeconfig, "--print-only", "--editor", editor, "ws1")
 		if err != nil {
 			t.Fatal(err)
@@ -55,16 +58,24 @@ func TestOpenBuildsTheLinkForTheChosenEditor(t *testing.T) {
 			t.Errorf("--editor %s: stdout = %q, want it to start with %q", editor, stdout, want)
 		}
 	}
-	_, err := run(t, "open", "--kubeconfig", kubeconfig, "--print-only", "--editor", "emacs", "ws1")
-	if err == nil || !strings.Contains(err.Error(), `unknown --editor "emacs", supported: vscode, cursor, kiro`) {
-		t.Errorf("error = %v, want the supported editors listed", err)
-	}
 }
 
-func TestOpenHelpListsTheEditors(t *testing.T) {
-	stdout, err := run(t, "open", "--help")
-	if err != nil || !strings.Contains(stdout, "vscode, cursor or kiro") {
-		t.Errorf("help = %q, %v; want the --editor values listed", stdout, err)
+func TestOpenNamesEveryEditorInTheHelpAndInTheRefusalOfAnother(t *testing.T) {
+	help, err := run(t, "open", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refusal := run(t, "open", "--kubeconfig", staticKubeconfig(t), "--print-only", "--editor", "emacs", "ws1")
+	if refusal == nil || !strings.Contains(refusal.Error(), `unknown --editor "emacs"`) {
+		t.Fatalf("error = %v, want the editor refused by name", refusal)
+	}
+	for _, editor := range wantEditors {
+		if !strings.Contains(help, editor) {
+			t.Errorf("the help does not name %s:\n%s", editor, help)
+		}
+		if !strings.Contains(refusal.Error(), editor) {
+			t.Errorf("the refusal %q does not name %s", refusal, editor)
+		}
 	}
 }
 
