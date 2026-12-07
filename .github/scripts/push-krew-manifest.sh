@@ -20,9 +20,11 @@ export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecki
 index="$RUNNER_TEMP/krew-index"
 git clone --quiet --depth 1 "$KREW_INDEX_URL" "$index"
 mkdir -p "$index/plugins"
-# A job that runs again after a later release would otherwise move the index back.
+# A job that runs again after a later release would otherwise move the index back. Only
+# final versions are compared: sort -V puts a pre-release after its release.
+final='^v[0-9]+\.[0-9]+\.[0-9]+$'
 held=$(sed -n 's/^  version: //p' "$index/plugins/workspace.yaml" 2>/dev/null || true)
-if [ -n "$held" ] && [ "$held" != "$VERSION" ] &&
+if [[ "$held" =~ $final && "$VERSION" =~ $final && "$held" != "$VERSION" ]] &&
   [ "$(printf '%s\n' "$held" "$VERSION" | sort -V | tail -n 1)" = "$held" ]; then
   echo "The index holds $held, a later version than $VERSION, and stays as it is"
   exit 0

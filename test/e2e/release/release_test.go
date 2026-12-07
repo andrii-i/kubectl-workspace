@@ -291,19 +291,24 @@ func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testi
 }
 
 // release.yml's krew-index job runs again alone when it failed, also after its push went
-// through and after a later release pushed its own manifest.
-func TestAPushThatWouldNotAdvanceTheIndexLeavesItAsItIs(t *testing.T) {
-	for name, versions := range map[string][2]string{
-		"the version the index holds": {"v0.0.9", "v0.0.9"},
-		"an earlier version":          {"v0.0.10", "v0.0.9"},
+// through and after a later release pushed its own manifest. The script orders versions
+// with sort -V, which puts a candidate after its release.
+func TestASecondPushMovesTheIndexOnlyToALaterVersion(t *testing.T) {
+	for name, c := range map[string]struct {
+		first, second string
+		moves         bool
+	}{
+		"the version the index holds":     {"v0.0.9", "v0.0.9", false},
+		"an earlier version":              {"v0.0.10", "v0.0.9", false},
+		"the release after its candidate": {"v0.0.10-rc.1", "v0.0.10", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			index := newIndex(t)
-			pushManifest(t, index, "https://archives.invalid", versions[0])
+			pushManifest(t, index, "https://archives.invalid", c.first)
 			head := indexHead(t, index)
-			pushManifest(t, index, "https://archives.invalid", versions[1])
-			if again := indexHead(t, index); again != head {
-				t.Errorf("the second push moved the index from %s to %s", head, again)
+			pushManifest(t, index, "https://archives.invalid", c.second)
+			if moved := indexHead(t, index) != head; moved != c.moves {
+				t.Errorf("pushing %s after %s moved the index: %t, want %t", c.second, c.first, moved, c.moves)
 			}
 		})
 	}
