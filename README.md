@@ -51,11 +51,9 @@ kubectl workspace open <workspace>
 ```
 
 `open` launches a desktop editor on the workspace through VS Code's Remote-SSH link:
-VS Code by default, Cursor with `--editor cursor`, or Kiro with `--editor kiro`. Each
-editor needs its Remote-SSH extension, which a fresh install of Cursor or Kiro does not
-include: Cursor's is `anysphere.remote-ssh`, Kiro's is `jeanp413.open-remote-ssh`.
-The first time Kiro connects to a workspace it asks to confirm the host key, unless
-`ssh` has recorded it already, and to trust the remote host.
+VS Code by default or with `--editor vscode`, Cursor with `--editor cursor`, Kiro with
+`--editor kiro`. Each editor needs its Remote-SSH extension, listed under
+[Requirements](#requirements).
 
 ## How it works
 
@@ -159,7 +157,8 @@ kubectl workspace ssh-config --write --context <context> --credential-timeout 15
 
 Host keys are trusted on first use (`StrictHostKeyChecking accept-new`). A workspace
 that was deleted and recreated has a new key, which OpenSSH refuses until you run
-`ssh-keygen -R <workspace>.<namespace>.<cluster>.jk8s`.
+`ssh-keygen -R <workspace>.<namespace>.<cluster>.jk8s`. Kiro asks to confirm a host key
+that `ssh` has not recorded yet, and once per workspace whether to trust the remote host.
 
 ## Private certificate authorities
 
@@ -171,7 +170,18 @@ and `connect` verifies against that bundle instead.
 ## Requirements
 
 On your machine: OpenSSH 7.6 or later; the entry's `StrictHostKeyChecking accept-new`
-arrived in that release. In the cluster:
+arrived in that release. For `open`, the editor with its Remote-SSH extension:
+
+| Editor | Remote-SSH extension |
+|--------|----------------------|
+| VS Code | [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh) (`ms-vscode-remote.remote-ssh`) |
+| Cursor | Remote - SSH (`anysphere.remote-ssh`), in Cursor's Extensions view |
+| Kiro | [Open Remote - SSH](https://open-vsx.org/extension/jeanp413/open-remote-ssh) (`jeanp413.open-remote-ssh`) |
+
+VS Code and Cursor offer to install theirs the first time a workspace is opened. Kiro
+does not, so install it there first.
+
+In the cluster:
 
 | kubectl-workspace | jupyter-k8s operator and auth middleware | ws-proxy sidecar |
 |-------------------|------------------------------------------|------------------|
