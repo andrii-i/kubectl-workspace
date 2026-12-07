@@ -181,8 +181,8 @@ It runs the plugin krew installed for this machine through `kubectl`, which repo
 manifest's version and writes krew's link, not the versioned directory behind it, into
 the SSH entry. And it has krew install and upgrade the plugin from a krew index in a
 local repository, filled by `.github/scripts/push-krew-manifest.sh`, the script the
-release workflow runs, which leaves an index that already holds the manifest as it is.
-Every krew root is the test's own.
+release workflow runs, which leaves an index that already holds the manifest or a later
+version's as it is. Every krew root is the test's own.
 
 When adding a test:
 

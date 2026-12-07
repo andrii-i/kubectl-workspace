@@ -257,7 +257,8 @@ func TestThePluginKrewInstalledWritesKrewsLinkIntoTheEntry(t *testing.T) {
 }
 
 // One snapshot build stands in for two releases: pushManifest gives its manifest each
-// version in turn and points its archives at a local server.
+// version in turn and points its archives at a local server. Compared as text, v0.0.10
+// would be the earlier of the two versions.
 func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testing.T) {
 	archives := httptest.NewServer(http.FileServer(http.Dir(dist)))
 	t.Cleanup(archives.Close)
@@ -265,14 +266,14 @@ func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testi
 	link := filepath.Join(krewRoot(t, host), "bin", host.binary())
 	t.Setenv("KREW_DEFAULT_INDEX_URI", index)
 
-	pushManifest(t, index, archives.URL, "v0.0.1")
+	pushManifest(t, index, archives.URL, "v0.0.9")
 	krew(t, "install", "workspace")
 	installed, err := filepath.EvalSymlinks(link)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	pushManifest(t, index, archives.URL, "v0.0.2")
+	pushManifest(t, index, archives.URL, "v0.0.10")
 	krew(t, "upgrade", "workspace")
 	upgraded, err := filepath.EvalSymlinks(link)
 	if err != nil {
@@ -290,14 +291,21 @@ func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testi
 }
 
 // release.yml's krew-index job runs again alone when it failed, also after its push went
-// through.
-func TestPushingAManifestTheIndexHoldsLeavesTheIndexAsItIs(t *testing.T) {
-	index := newIndex(t)
-	pushManifest(t, index, "https://archives.invalid", "v0.0.1")
-	head := indexHead(t, index)
-	pushManifest(t, index, "https://archives.invalid", "v0.0.1")
-	if again := indexHead(t, index); again != head {
-		t.Errorf("the second push moved the index from %s to %s", head, again)
+// through and after a later release pushed its own manifest.
+func TestAPushThatWouldNotAdvanceTheIndexLeavesItAsItIs(t *testing.T) {
+	for name, versions := range map[string][2]string{
+		"the version the index holds": {"v0.0.9", "v0.0.9"},
+		"an earlier version":          {"v0.0.10", "v0.0.9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			index := newIndex(t)
+			pushManifest(t, index, "https://archives.invalid", versions[0])
+			head := indexHead(t, index)
+			pushManifest(t, index, "https://archives.invalid", versions[1])
+			if again := indexHead(t, index); again != head {
+				t.Errorf("the second push moved the index from %s to %s", head, again)
+			}
+		})
 	}
 }
 
