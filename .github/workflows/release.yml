@@ -204,7 +204,7 @@ jobs:
     # another branch cannot read the key.
     environment: krew-index
     steps:
-      - name: Clone the push script
+      - name: Clone the scripts
         uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
@@ -223,3 +223,15 @@ jobs:
           # A deploy key of the index repository with write access.
           KREW_INDEX_DEPLOY_KEY: ${{ secrets.KREW_INDEX_DEPLOY_KEY }}
         run: bash .github/scripts/push-krew-manifest.sh dist/krew/workspace.yaml
+
+      # The index repository checks each push itself, but a failure there would not show
+      # in this run.
+      - name: Install the plugin from the index the way a user does
+        env:
+          INDEX: https://github.com/jupyter-infra/krew-index.git
+        run: |
+          bash .github/scripts/install-krew.sh
+          export PATH="$HOME/.krew/bin:$PATH"
+          kubectl krew index add jupyter-infra "$INDEX"
+          kubectl krew install jupyter-infra/workspace
+          kubectl workspace --version

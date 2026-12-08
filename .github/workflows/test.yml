@@ -57,12 +57,7 @@ jobs:
           install-only: true
 
       - name: Install krew
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz
-          echo "5d5a221fffdf331d1c5c68d9917530ecd102e0def5b5a6d62eeed1c404efb28a  krew-linux_amd64.tar.gz" | sha256sum --check
-          tar -xzf krew-linux_amd64.tar.gz
-          sudo mv krew-linux_amd64 /usr/local/bin/kubectl-krew
+        run: bash .github/scripts/install-krew.sh
 
       # The cross-compile is the release build itself, short of publishing: the
       # archives and the krew manifest a release would ship.

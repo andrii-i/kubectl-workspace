@@ -34,7 +34,8 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
   -> publish: the draft becomes the release, and GitHub creates the tag on the
      released commit
   -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
-     jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
+     jupyter-infra/krew-index as plugins/workspace.yaml, and krew installs the plugin
+     from the index the way a user does; skipped for a pre-release
 ```
 
 The release and its tag are not public before the `publish` job. When a run goes wrong:
@@ -126,4 +127,4 @@ operator versions it runs on in its matrix; the auth middleware image in
 `test/e2e/testdata/kind/authmiddleware.yaml` takes the operator version when the
 Makefile applies it. `e2e.yml` pins the kind binary. `lint.yml` pins the golangci-lint
 version; `.golangci.yml` is in its v2 format. `.tool-versions` pins GoReleaser for
-`test.yml` and `release.yml`; `test.yml` pins krew and its checksum.
+`test.yml` and `release.yml`; `.github/scripts/install-krew.sh` pins krew and its checksum.
