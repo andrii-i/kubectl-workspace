@@ -8,14 +8,9 @@
 # there), VERSION (the manifest's version), RUNNER_TEMP (an empty scratch directory)
 set -euo pipefail
 
-if [ -z "${KREW_INDEX_DEPLOY_KEY:-}" ]; then
-  echo "::error::The KREW_INDEX_DEPLOY_KEY secret is not set"
-  exit 1
-fi
-key="$RUNNER_TEMP/krew-index-key"
-trap 'rm -f "$key"' EXIT
-(umask 077 && printf '%s\n' "$KREW_INDEX_DEPLOY_KEY" > "$key")
-export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -F /dev/null"
+# shellcheck source=deploy-key.sh
+source "$(dirname "$0")/deploy-key.sh"
+use_deploy_key KREW_INDEX_DEPLOY_KEY
 
 index="$RUNNER_TEMP/krew-index"
 git clone --quiet --depth 1 "$KREW_INDEX_URL" "$index"
