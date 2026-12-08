@@ -90,10 +90,13 @@ once:
 3. Protect the index's default branch with a ruleset that blocks deletion and force
    pushes and requires a pull request, with deploy keys and the maintainers on its bypass
    list. The job's push then goes through, and every other change is reviewed.
-4. In this repository create the environment `krew-index` with `main` as its only
-   deployment branch, so a workflow on another branch cannot read the key, and add the
-   private half as its secret `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the
-   environment, so the other jobs of a release never receive the key.
+4. In this repository create the environment `krew-index` and, under "Deployment branches
+   and tags", choose "Selected branches and tags" and add `main`, so a workflow on another
+   branch cannot read the key. The other choice, "Protected branches only", follows branch
+   protection rules, which this repository does not use, and GitHub's documentation says
+   that every branch can then deploy. Add the private half as the environment's secret
+   `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the environment, so the other
+   jobs of a release never receive the key.
 
 To move the index by hand, for example back to an earlier release, commit that release's
 `krew/workspace.yaml`, from its run's `dist` artifact, to the index as
@@ -105,18 +108,33 @@ The workflow file cannot guard publishing by itself: a run started on another br
 uses that branch's copy of the file, checks removed or not. The guard therefore sits in
 the repository's settings, set up once:
 
-1. Create the environment `release` with `main` as its only deployment branch and the
-   maintainers as required reviewers, and leave "Allow administrators to bypass" off.
-   GitHub then starts the `publish` job only for a run on `main` and only after an
-   approval. The approver can download the run's `dist` artifact first.
+1. Create the environment `release` with `main` as its only deployment branch, chosen as
+   for the `krew-index` environment, and the maintainers as required reviewers, and leave
+   "Allow administrators to bypass" off. GitHub then starts the `publish` job only for a
+   run on `main` and only after an approval. The approver can download the run's `dist`
+   artifact first.
 2. Create a key pair as for the krew index, add the public half as a deploy key of this
    repository with write access, and the private half as the environment's secret
    `RELEASE_TAG_KEY`. `publish` pushes the release tag with it.
 3. Add a tag ruleset that restricts creating, updating and deleting every tag, with
    deploy keys alone on its bypass list. A release needs a tag, so nobody publishes one
    by hand, and a workflow that leaves the environment out has no key to push a tag with.
+   The bypass covers every deploy key with write access, so the key of step 2 stays the
+   repository's only one.
 4. Turn on release immutability in the repository's settings, so that the archives and
    the tag of a published release cannot be changed.
+
+A release run looks the same with the ruleset missing or switched off, so check it once.
+This push has to be refused with "Cannot create ref due to creations being restricted":
+
+```
+git push https://github.com/jupyter-infra/kubectl-workspace.git HEAD:refs/tags/guard-check
+```
+
+The ruleset decides who creates a tag. While `publish` runs, someone with write access can
+still replace a file of the draft, or publish a draft of their own once the tag is pushed.
+`publish` therefore compares the files of the published release with the built ones and
+fails when they differ.
 
 ## Testing a release locally
 
