@@ -37,20 +37,15 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
      jupyter-infra/krew-index as plugins/workspace.yaml, unless the version is a pre-release
 ```
 
-The release and its tag are not public before the `publish` job. When a job fails,
-"Re-run failed jobs" runs it again with the jobs after it: `release` builds again and
-GoReleaser replaces the draft it left, and `attest`, `publish` and `krew-index` read what
-the `release` job left, the draft's id and the run's `dist` artifact, which is kept for
-30 days. A new run with the same version works as well until the release is published.
-It replaces the draft, and `publish` in the earlier run then finds no draft under its
-id, so a version is published from one run only. Once the release is published its
-version is taken: `validate` stops a new run and "Re-run all jobs" on the tag.
-`krew-index` leaves the index as it is when the index holds a later version, so it can
-run again at any time.
+The release and its tag are not public before the `publish` job. When a run goes wrong:
 
-The workflow creates the release itself. A draft release made by hand for the same tag
-stops the `release` job until that draft is deleted, because the job could not tell
-which of the two drafts to publish.
+| Situation | What to do |
+|-----------|------------|
+| A job failed | "Re-run failed jobs" runs it again with the jobs after it. `release` builds again and replaces its draft; the later jobs read the draft's id and the run's `dist` artifact, kept for 30 days. |
+| A fix has to land on `main` first, and the release is not published | Start the workflow again with the same version. The new run replaces the draft, so the earlier run can no longer publish. |
+| `release` stops because two drafts carry the tag | Delete the draft that was made by hand and run the job again. The workflow creates the release itself. |
+| The release is published | Its version is taken: a new run and "Re-run all jobs" stop in `validate`. A bad release is followed by the next patch version. |
+| `krew-index` failed | "Re-run failed jobs", at any time: the job leaves the index as it is when the index holds a later version. |
 
 A dry run goes through the same checks and builds the same archives under the version
 without publishing, from main or any other branch:
@@ -76,20 +71,27 @@ kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index
 kubectl krew install jupyter-infra/workspace
 ```
 
-The `krew-index` job pushes to its default branch with a deploy key. That takes three
-steps, once:
+The `krew-index` job pushes the manifest to the index's default branch with a deploy
+key. krew checks an archive against the checksum in the index and nothing else, so
+whoever can push to the index decides what `kubectl krew install` installs. The setup,
+once:
 
-- Create the repository as public, with a first commit.
-- Create a key pair with `ssh-keygen -t ed25519 -N '' -f krew-index-key` and add the
-  public half as a deploy key with write access on the krew index's settings page. A key
-  added with `gh repo deploy-key add` disappears when the CLI's authorization is revoked.
-- In this repository create the environment `krew-index` with `main` as its only
-  deployment branch, so a workflow on another branch cannot read the key, and add the
-  private half as its secret `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the
-  environment, so the other jobs of a release never receive the key.
+1. Create the index repository as public, with a first commit. Its `AGENT.md` describes
+   its layout and its checks.
+2. Create a key pair with `ssh-keygen -t ed25519 -N '' -f krew-index-key` and add the
+   public half as a deploy key with write access on the index's settings page. A key
+   added with `gh repo deploy-key add` disappears when the CLI's authorization is revoked.
+3. Protect the index's default branch with a ruleset that blocks deletion and force
+   pushes and requires a pull request, with deploy keys and the maintainers on its bypass
+   list. The job's push then goes through, and every other change is reviewed.
+4. In this repository create the environment `krew-index` with `main` as its only
+   deployment branch, so a workflow on another branch cannot read the key, and add the
+   private half as its secret `KREW_INDEX_DEPLOY_KEY`. Only the `krew-index` job names the
+   environment, so the other jobs of a release never receive the key.
 
-To update the index by hand, commit `krew/workspace.yaml` from the release run's `dist`
-artifact to the index as `plugins/workspace.yaml`.
+To move the index by hand, for example back to an earlier release, commit that release's
+`krew/workspace.yaml`, from its run's `dist` artifact, to the index as
+`plugins/workspace.yaml`.
 
 ## Testing a release locally
 
@@ -115,8 +117,9 @@ tested by the PR that carries it; `test.yml`'s snapshot build also exercises
 starts a workflow by hand only once the file is on the default branch; test a change to
 it with a dry run from the branch that carries the change. A dry run stops before the
 draft release, the attestation, the publishing and the krew index: a release candidate
-goes through the first three and leaves the krew index alone. The Makefile
-pins what the end-to-end rigs run against: the sidecar image
+goes through the first three and leaves the krew index alone.
+
+The Makefile pins what the end-to-end rigs run against: the sidecar image
 and the SSH server image (`E2E_SIDECAR_IMAGE`, `E2E_SSH_SERVER_IMAGE`, bumped
 together) and the cert-manager and Traefik chart versions. The Kind job lists the
 operator versions it runs on in its matrix; the auth middleware image in
