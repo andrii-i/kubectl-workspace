@@ -1,0 +1,6 @@
+# Reviewed gitleaks findings (fingerprints: commit:file:rule:line).
+
+# The cookie-signing key of the Kind rig's auth middleware, a throwaway value that exists
+# only in that test cluster. Not a credential (see the comment in the file).
+0f01f4eb75d22b42d9e38fd79dbcacfb9ccb7525:test/e2e/testdata/kind/authmiddleware.yaml:generic-api-key:69
+0f01f4eb75d22b42d9e38fd79dbcacfb9ccb7525:test/e2e/testdata/kind/authmiddleware.yaml:kubernetes-secret-yaml:63
