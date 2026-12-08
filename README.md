@@ -10,14 +10,14 @@ distributed: your Kubernetes identity is the credential.
 
 ## Install
 
-With [krew](https://krew.sigs.k8s.io/), from the `jupyter-infra` index:
+With [krew](https://krew.sigs.k8s.io/), kubectl's plugin manager, on any platform:
 
 ```
 kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index.git
 kubectl krew install jupyter-infra/workspace
 ```
 
-`kubectl krew upgrade` picks up later releases. Without krew, on macOS and Linux:
+Without krew, on macOS and Linux:
 
 ```
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -26,13 +26,15 @@ curl -fsSL "https://github.com/jupyter-infra/kubectl-workspace/releases/latest/d
   sudo tar -xzf - -C /usr/local/bin kubectl-workspace
 ```
 
-Any directory on `PATH` serves: `kubectl` finds the binary there as `kubectl workspace`.
-Running the `curl` command again upgrades. On macOS take one of these two routes rather
-than a download in a browser: macOS marks what a browser downloads and refuses to run
-the binary unpacked from it, which Apple has not notarized. Without krew on Windows,
-unpack `kubectl-workspace_windows_amd64.zip` from the latest
+Without krew, on Windows: unpack `kubectl-workspace_windows_amd64.zip` from the latest
 [release](https://github.com/jupyter-infra/kubectl-workspace/releases/latest) and put
 `kubectl-workspace.exe` in a directory on `PATH`.
+
+- To upgrade, run `kubectl krew upgrade`, or the `curl` command again.
+- Any directory on `PATH` serves in place of `/usr/local/bin`: `kubectl` finds the binary
+  there as `kubectl workspace`.
+- On macOS use krew or `curl`, not a download in a browser: macOS refuses to run a binary
+  that a browser downloaded, because Apple has not notarized this one.
 
 Every release carries `checksums.txt` and a build provenance attestation. To confirm
 that an archive was built by this repository's release workflow on `main`, download it
