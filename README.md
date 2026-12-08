@@ -84,8 +84,9 @@ kubectl workspace open <workspace>
 ```
 
 `open` launches a desktop editor on the workspace through VS Code's Remote-SSH link:
-VS Code by default, or Cursor with `--editor cursor`. Either editor needs its Remote-SSH
-extension; Cursor's is `anysphere.remote-ssh`, which a fresh install does not include.
+VS Code by default or with `--editor vscode`, Cursor with `--editor cursor`, Kiro with
+`--editor kiro`. Each editor needs its Remote-SSH extension, listed under
+[Requirements](#requirements).
 
 ## How it works
 
@@ -158,7 +159,7 @@ Global flags, on every command:
 | `--cluster-name` | from the installed entry, else the context name or the cluster name in an EKS ARN | The `<cluster>` part of the alias |
 | `--remote-path` | `/home/jovyan` | Folder to open in the workspace |
 | `--ssh-config-file` | `~/.ssh/config` | The file that must hold the cluster's entry |
-| `--editor` | `vscode` | Editor to open the workspace in: `vscode` or `cursor` |
+| `--editor` | `vscode` | Editor to open the workspace in: `vscode`, `cursor` or `kiro` |
 | `--print-only` | off | Print the link and the `ssh` command instead of launching |
 
 ## Credentials and signing in
@@ -189,7 +190,8 @@ kubectl workspace ssh-config --write --context <context> --credential-timeout 15
 
 Host keys are trusted on first use (`StrictHostKeyChecking accept-new`). A workspace
 that was deleted and recreated has a new key, which OpenSSH refuses until you run
-`ssh-keygen -R <workspace>.<namespace>.<cluster>.jk8s`.
+`ssh-keygen -R <workspace>.<namespace>.<cluster>.jk8s`. Kiro asks to confirm a host key
+that `ssh` has not recorded yet, and once per workspace whether to trust the remote host.
 
 ## Private certificate authorities
 
@@ -201,7 +203,18 @@ and `connect` verifies against that bundle instead.
 ## Requirements
 
 On your machine: OpenSSH 7.6 or later; the entry's `StrictHostKeyChecking accept-new`
-arrived in that release. In the cluster:
+arrived in that release. For `open`, the editor with its Remote-SSH extension:
+
+| Editor | Remote-SSH extension |
+|--------|----------------------|
+| VS Code | [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh) (`ms-vscode-remote.remote-ssh`) |
+| Cursor | Remote - SSH (`anysphere.remote-ssh`), in Cursor's Extensions view |
+| Kiro | [Open Remote - SSH](https://open-vsx.org/extension/jeanp413/open-remote-ssh) (`jeanp413.open-remote-ssh`) |
+
+VS Code and Cursor offer to install theirs the first time a workspace is opened. Kiro
+does not, so install it there first.
+
+In the cluster:
 
 | kubectl-workspace | jupyter-k8s operator and auth middleware | ws-proxy sidecar |
 |-------------------|------------------------------------------|------------------|
@@ -215,8 +228,10 @@ A workspace whose strategy lacks the route is refused with the operator's messag
 ## Troubleshooting
 
 Run `ssh -v <alias>`: the plugin's messages appear in the output, prefixed
-`kubectl-workspace:`. In VS Code they appear in the Remote-SSH output panel. Add
-`-v` to the ProxyCommand in the entry for progress lines.
+`kubectl-workspace:`. In VS Code they appear in the Remote-SSH output panel. Kiro's
+extension runs the plugin itself and shows none of them, so run `ssh -v <alias>` when a
+Kiro window fails to connect. Add `-v` to the ProxyCommand in the entry for progress
+lines.
 
 ## Development
 

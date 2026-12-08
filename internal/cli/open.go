@@ -29,17 +29,31 @@ type openOptions struct {
 	editor        string
 }
 
-// editorFor resolves an --editor value to the editor's display name. Each value
-// is also the editor's URL scheme: a fork of VS Code that ships Remote-SSH opens VS
-// Code's link under its own scheme.
+// editors pairs each --editor value with the editor's display name, in the order the
+// help and the refusal of another value list them.
+var editors = []struct{ value, name string }{
+	{editorVSCode, "VS Code"},
+	{editorCursor, "Cursor"},
+	{editorKiro, "Kiro"},
+}
+
+// editorFor resolves an --editor value to the editor's display name.
 func editorFor(value string) (string, error) {
-	switch value {
-	case editorVSCode:
-		return "VS Code", nil
-	case editorCursor:
-		return "Cursor", nil
+	for _, editor := range editors {
+		if editor.value == value {
+			return editor.name, nil
+		}
 	}
-	return "", fmt.Errorf("unknown --editor %q, supported: %s, %s", value, editorVSCode, editorCursor)
+	return "", fmt.Errorf("unknown --editor %q, supported: %s", value, strings.Join(editorValues(), ", "))
+}
+
+// editorValues lists the --editor values.
+func editorValues() []string {
+	values := make([]string, len(editors))
+	for i, editor := range editors {
+		values[i] = editor.value
+	}
+	return values
 }
 
 func newOpenCommand(root *rootOptions) *cobra.Command {
@@ -62,8 +76,9 @@ editor's connection timeout.`,
 	cmd.Flags().StringVar(&o.remotePath, "remote-path", defaultRemotePath, "folder to open in the workspace")
 	cmd.Flags().StringVar(&o.sshConfigFile, "ssh-config-file", "", sshConfigFileHelp)
 	cmd.Flags().BoolVar(&o.printOnly, "print-only", false, "print the link and the ssh command instead of launching")
-	cmd.Flags().StringVar(&o.editor, "editor", defaultEditor,
-		"editor to open the workspace in: "+editorVSCode+" or "+editorCursor)
+	values := editorValues()
+	cmd.Flags().StringVar(&o.editor, "editor", defaultEditor, "editor to open the workspace in: "+
+		strings.Join(values[:len(values)-1], ", ")+" or "+values[len(values)-1])
 	return cmd
 }
 
