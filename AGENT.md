@@ -184,9 +184,10 @@ local repository, filled by `.github/scripts/push-krew-manifest.sh`, the script 
 release workflow runs, which leaves an index that already holds the manifest or a later
 version's as it is. It runs `.github/scripts/publish-release.sh` against a stand-in
 repository and a stand-in `gh`: the tag lands on the built commit, the release gets the
-built archives, and a run can be repeated after any step. And it runs the README's
-install commands against the archives, which unpack only an archive that matches its
-checksum. Every krew root is the test's own.
+built archives, a run can be repeated after any step, and a release that holds other
+files than the built ones fails the run. And it runs the README's install commands
+against the archives, which unpack only an archive that matches its checksum. Every krew
+root is the test's own.
 
 When adding a test:
 

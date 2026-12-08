@@ -33,7 +33,8 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
          as the run's dist artifact
   -> attest: build provenance for the archives in checksums.txt
   -> publish: waits for a maintainer's approval, then .github/scripts/publish-release.sh
-     pushes the tag for the built commit and creates the release from the dist artifact
+     pushes the tag for the built commit, creates the release from the dist artifact and
+     compares the files the release holds with it
   -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
      jupyter-infra/krew-index as plugins/workspace.yaml, and krew installs the plugin
      from the index the way a user does; skipped for a pre-release
@@ -48,6 +49,7 @@ can write. When a run goes wrong:
 | A fix has to land on `main` first, and the tag is not pushed | Reject the earlier run's pending approval, or cancel that run, then start the workflow again with the same version and approve the run on the commit that carries the fix. |
 | `publish` failed after it pushed the tag | "Re-run failed jobs": it finds the tag on the built commit, removes a draft that an interrupted upload left, and goes on. A new run of that version stops in `validate` on the tag. |
 | `publish` stops because the tag is on another commit | Another run of that version published first, and nothing is left to do. A tag that someone with the deploy key made by hand takes the version: release the next one. |
+| `publish` stops because the release holds other files than the run built | Someone with write access replaced a file of the draft before it was published, or published a release of their own on the tag. Delete the release, which takes its version for good, and release the next version. |
 | The release is published | Its version is taken: a new run and "Re-run all jobs" stop in `validate`. A bad release is followed by the next patch version. |
 | `krew-index` failed | "Re-run failed jobs", at any time: the job leaves the index as it is when the index holds a later version. |
 

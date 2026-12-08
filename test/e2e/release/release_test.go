@@ -318,15 +318,17 @@ func TestASecondPushMovesTheIndexOnlyToALaterVersion(t *testing.T) {
 	}
 }
 
-// release.yml's publish job runs again alone when it failed, at whichever step. A tag on
-// another commit belongs to another run of the version, and a tag cannot be taken back,
-// so nothing is tagged for a build that lacks a file of the release.
+// release.yml's publish job runs again alone when it failed, at whichever step. A tag cannot
+// be taken back, so nothing is tagged for a build that lacks a file of the release, and a
+// tag on another commit belongs to another run. Write access is enough to change a draft or
+// to publish one on the tag, so a release that holds other files than the built ones fails.
 func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 	const candidate = "v0.0.1-rc.1"
 	for name, c := range map[string]struct {
 		version string
 		tagged  string // the commit that carries the tag before the run, if any
 		release string // what GitHub holds for the tag before the run, if anything
+		changed bool   // someone replaced a file of the release that GitHub holds
 		lacks   string // a file of the release that the build lacks, if any
 		creates bool
 	}{
@@ -338,6 +340,8 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 		"with the tag on another commit": {version: "v0.0.1", tagged: "another"},
 		"without the release notes":      {version: "v0.0.1", lacks: "CHANGELOG.md"},
 		"without one of the archives":    {version: "v0.0.1", lacks: filepath.Base(host.archive())},
+		"with the draft's files changed": {version: "v0.0.1", changed: true, creates: true},
+		"after another release went out": {version: "v0.0.1", tagged: "built", release: "published", changed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			remote := newRemote(t)
@@ -349,12 +353,13 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 			if c.tagged != "" {
 				harness.Run(t, "git", "-C", checkout, "push", "--quiet", remote, commits[c.tagged]+":refs/tags/"+c.version)
 			}
-			calls := fakeGH(t, c.release)
+			calls := fakeGH(t, c.release, assetList(t, c.changed))
 			for name, value := range map[string]string{
 				"VERSION":          c.version,
 				"DIST":             releaseBuild(t, c.lacks),
 				"REPOSITORY_URL":   "file://" + remote,
 				"RELEASE_TAG_KEY":  "a file URL needs no key",
+				"GH_REPO":          "jupyter-infra/kubectl-workspace",
 				"GITHUB_SHA":       commits["built"],
 				"GITHUB_WORKSPACE": checkout,
 				"RUNNER_TEMP":      t.TempDir(),
@@ -363,12 +368,15 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 			}
 
 			out, err := harness.Command("bash", publishScript)
-			succeeds := c.creates || c.release == "published"
+			succeeds := (c.creates || c.release == "published") && !c.changed
 			if (err == nil) != succeeds {
 				t.Fatalf("the publish script ended with %v, want it to succeed: %t\n%s", err, succeeds, out)
 			}
+			if c.changed && !strings.Contains(out, "holds other files than this run built") {
+				t.Errorf("the script does not say that the release holds other files:\n%s", out)
+			}
 			wantTag := commits[c.tagged]
-			if c.tagged == "" && succeeds {
+			if c.tagged == "" && c.creates {
 				wantTag = commits["built"]
 			}
 			tag, _ := harness.Command("git", "-C", remote, "rev-parse", "--verify", "--quiet", "refs/tags/"+c.version)
@@ -527,12 +535,7 @@ func releaseBuild(t *testing.T, lacks string) string {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	files := make([]string, 0, len(platforms)+1)
-	files = append(files, "checksums.txt")
-	for _, p := range platforms {
-		files = append(files, filepath.Base(p.archive()))
-	}
-	for _, file := range files {
+	for _, file := range releaseFiles() {
 		if file == lacks {
 			continue
 		}
@@ -548,26 +551,70 @@ func releaseBuild(t *testing.T, lacks string) string {
 	return dir
 }
 
-// fakeGH puts a gh on PATH that records its arguments, refuses a file that does not exist,
-// and answers `gh release view` as GitHub would for a tag with a published release, a
-// draft or none. It returns a function that reads what gh was called with, one call per
-// line.
-func fakeGH(t *testing.T, release string) func() string {
+// releaseFiles are the names of the files a release holds: the checksums and one archive
+// per platform.
+func releaseFiles() []string {
+	files := make([]string, 0, len(platforms)+1)
+	files = append(files, "checksums.txt")
+	for _, p := range platforms {
+		files = append(files, filepath.Base(p.archive()))
+	}
+	return files
+}
+
+// assetList is what GitHub reports for the files of a release made from the build: a line
+// per file with its digest and name. With changed, this machine's archive carries another
+// digest, as it does after someone replaced the file.
+func assetList(t *testing.T, changed bool) string {
+	t.Helper()
+	var list strings.Builder
+	for _, file := range releaseFiles() {
+		digest := sha256Of(t, filepath.Join(dist, file))
+		if changed && file == filepath.Base(host.archive()) {
+			digest = strings.Repeat("0", len(digest))
+		}
+		fmt.Fprintf(&list, "sha256:%s  %s\n", digest, file)
+	}
+	return list.String()
+}
+
+// fakeGH puts a gh on PATH that stands in for GitHub's release of one tag. It records its
+// arguments, refuses to create a release from a file that does not exist, answers
+// `gh release view` as GitHub would for a tag with a published release, a draft or none,
+// and lists the files of a published release as assets gives them. It returns a function
+// that reads what gh was called with, one call per line.
+func fakeGH(t *testing.T, release, assets string) func() string {
 	t.Helper()
 	dir := t.TempDir()
-	calls := filepath.Join(dir, "calls")
+	calls, published, held := filepath.Join(dir, "calls"), filepath.Join(dir, "published"), filepath.Join(dir, "assets")
+	if err := os.WriteFile(held, []byte(assets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if release == "published" {
+		if err := os.WriteFile(published, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	script := `#!/usr/bin/env bash
 echo "$*" >> ` + sshconfig.ShellQuote(calls) + `
-for argument in "$@"; do
-  case $argument in */*) [ -e "$argument" ] || exit 1 ;; esac
-done
-if [ "$1 $2" = "release view" ]; then
-  case ` + sshconfig.ShellQuote(release) + ` in
-    published) echo false ;;
-    draft) echo true ;;
-    *) exit 1 ;;
-  esac
-fi
+published=` + sshconfig.ShellQuote(published) + `
+case "$1 $2" in
+  "release view")
+    if [ -e "$published" ]; then
+      echo false
+    elif [ ` + sshconfig.ShellQuote(release) + ` = draft ]; then
+      echo true
+    else
+      exit 1
+    fi ;;
+  "release create")
+    for argument in "$@"; do
+      case $argument in */*) [ -e "$argument" ] || exit 1 ;; esac
+    done
+    touch "$published" ;;
+  "api "*)
+    [ -e "$published" ] && cat ` + sshconfig.ShellQuote(held) + ` ;;
+esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
