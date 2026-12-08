@@ -74,7 +74,7 @@ krews:
       SSH, carried through the cluster's HTTPS ingress and authorized by your
       kubeconfig credential. It installs the SSH configuration entry for a
       cluster, runs as the ProxyCommand for ssh, sftp and VS Code Remote-SSH,
-      and opens a workspace in VS Code or Cursor.
+      and opens a workspace in VS Code, Cursor or Kiro.
     caveats: |
       Needs an OpenSSH client (ssh) on PATH. Once per cluster, install the SSH
       configuration entry:
