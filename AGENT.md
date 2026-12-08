@@ -182,7 +182,11 @@ manifest's version and writes krew's link, not the versioned directory behind it
 the SSH entry. And it has krew install and upgrade the plugin from a krew index in a
 local repository, filled by `.github/scripts/push-krew-manifest.sh`, the script the
 release workflow runs, which leaves an index that already holds the manifest or a later
-version's as it is. Every krew root is the test's own.
+version's as it is. It runs `.github/scripts/publish-release.sh` against a stand-in
+repository and a stand-in `gh`: the tag lands on the built commit, the release gets the
+built archives, and a run can be repeated after any step. And it runs the README's
+install commands against the archives, which unpack only an archive that matches its
+checksum. Every krew root is the test's own.
 
 When adding a test:
 

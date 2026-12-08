@@ -68,15 +68,11 @@ jobs:
     needs: validate
     uses: ./.github/workflows/e2e.yml
 
-  release:
+  build:
     name: Build the release
     needs: [lint, test, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
-    outputs:
-      draft_id: ${{ steps.draft.outputs.id }}
     env:
       # GoReleaser takes the tag to release from here: with a release candidate's tag
       # on the same commit it would otherwise pick the candidate.
@@ -87,8 +83,6 @@ jobs:
         with:
           # GoReleaser writes the release notes from the history since the previous tag.
           fetch-depth: 0
-          # A dry run builds whichever branch it was started on, so the checkout leaves
-          # no token behind for the steps after it.
           persist-credentials: false
 
       - name: Setup Go
@@ -105,42 +99,19 @@ jobs:
           version-file: .tool-versions
           install-only: true
 
-      # The tag is not pushed: GitHub creates it on this commit when the publish job
-      # publishes the release, so a run that fails before that leaves no tag behind.
+      # The tag stays in this checkout: the publish job pushes it, so a run that fails
+      # before that leaves no tag behind.
       - name: Tag the commit
         run: git tag "$GORELEASER_CURRENT_TAG"
 
-      - name: Build the archives without publishing
-        if: ${{ inputs.dry_run }}
+      # This job holds no token that can write: the publish job creates the release from
+      # what is built here.
+      - name: Build the archives
         run: goreleaser release --clean --skip=publish
 
-      - name: Build the archives and upload them to a draft release
-        if: ${{ !inputs.dry_run }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: goreleaser release --clean
-
-      # The publish job publishes the draft by its id. A run that builds the version again
-      # replaces the draft with one under another id, so this run then publishes nothing.
-      # GoReleaser replaces a draft by its title, so one made by hand can carry the tag too.
-      - name: Read the draft's id
-        id: draft
-        if: ${{ !inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq '.[] | select(.draft and .tag_name == env.GORELEASER_CURRENT_TAG) | .id')
-          count=$(grep -c . <<< "$ids" || true)
-          if [ "$count" != 1 ]; then
-            echo "::error::Expected one draft release with the tag $GORELEASER_CURRENT_TAG, found $count. Delete the drafts this run did not build and run the job again."
-            exit 1
-          fi
-          echo "id=$ids" >> "$GITHUB_OUTPUT"
-
-      # The jobs below read the checksums and the krew manifest from it, and a dry run's
-      # archives are in it to look at. Kept for as long as a job of this run can be run
-      # again.
+      # The jobs below take the archives, the checksums, the release notes and the krew
+      # manifest from it, and a dry run's archives are in it to look at. Kept for as long
+      # as a job of this run can be run again.
       - name: Keep what GoReleaser built
         uses: actions/upload-artifact@v7
         with:
@@ -155,11 +126,10 @@ jobs:
           # A job that runs again builds again.
           overwrite: true
 
-  # The release is not public before the publish job. Each job from here on can run
-  # again alone.
+  # Nothing is public before the publish job. Each job from here on can run again alone.
   attest:
     name: Attest the archives
-    needs: release
+    needs: build
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -180,18 +150,38 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: [release, attest]
+    needs: attest
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The environment admits main only, waits for a maintainer's approval and holds the
+    # only key that may create a tag, so a workflow on another branch cannot publish, with
+    # or without this line.
+    environment: release
     permissions:
       contents: write
     steps:
-      - name: Publish the draft release
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch what was built
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Tag the commit and publish the release
         env:
+          VERSION: ${{ inputs.version }}
+          DIST: dist
+          REPOSITORY_URL: ssh://git@github.com/${{ github.repository }}.git
+          # A deploy key of this repository with write access.
+          RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DRAFT: repos/${{ github.repository }}/releases/${{ needs.release.outputs.draft_id }}
-        run: gh api --silent --method PATCH "$DRAFT" -F draft=false
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/publish-release.sh
 
   krew-index:
     name: Update the krew index

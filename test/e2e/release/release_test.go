@@ -10,8 +10,9 @@ Distributed under the terms of the MIT license
 // workflow pushes that manifest to. `make test-e2e-release` builds them as a snapshot,
 // without publishing; this package reads the archives, installs the plugin from the
 // manifest with krew for every platform, runs the one for this machine through
-// kubectl, and has krew install and upgrade it from an index the workflow's push
-// script filled.
+// kubectl, has krew install and upgrade it from an index the workflow's push script
+// filled, runs the workflow's publish script against a stand-in repository, and runs the
+// README's install commands against the archives.
 package release
 
 import (
@@ -53,13 +54,16 @@ const (
 	rootOwner = "root(0):root(0)"
 )
 
-// dist is GoReleaser's output directory at the module root, manifest the krew
-// manifest inside it, and pushScript what release.yml runs to push that manifest to
-// the krew index.
+// dist is GoReleaser's output directory at the module root and manifest the krew manifest
+// inside it. pushScript and publishScript are what release.yml runs to push that manifest
+// to the krew index and to publish the release; readme holds the install commands.
 var (
-	dist       = filepath.Join("..", "..", "..", "dist")
-	manifest   = filepath.Join(dist, "krew", "workspace.yaml")
-	pushScript = filepath.Join("..", "..", "..", ".github", "scripts", "push-krew-manifest.sh")
+	root          = filepath.Join("..", "..", "..")
+	dist          = filepath.Join(root, "dist")
+	manifest      = filepath.Join(dist, "krew", "workspace.yaml")
+	pushScript    = filepath.Join(root, ".github", "scripts", "push-krew-manifest.sh")
+	publishScript = filepath.Join(root, ".github", "scripts", "publish-release.sh")
+	readme        = filepath.Join(root, "README.md")
 )
 
 // platform is an operating system and architecture a release ships for.
@@ -96,7 +100,7 @@ func (p platform) binary() string {
 }
 
 func TestMain(m *testing.M) {
-	err := harness.RequireTools("kubectl", "kubectl-krew", "git", "bash")
+	err := harness.RequireTools("kubectl", "kubectl-krew", "git", "bash", "curl")
 	if err == nil {
 		if _, err = os.Stat(manifest); err != nil {
 			err = fmt.Errorf("%w; run the suite through `make test-e2e-release`", err)
@@ -262,7 +266,7 @@ func TestThePluginKrewInstalledWritesKrewsLinkIntoTheEntry(t *testing.T) {
 func TestKrewInstallsAndUpgradesThePluginFromTheIndexThePushScriptFills(t *testing.T) {
 	archives := httptest.NewServer(http.FileServer(http.Dir(dist)))
 	t.Cleanup(archives.Close)
-	index := newIndex(t)
+	index := newRemote(t)
 	link := filepath.Join(krewRoot(t, host), "bin", host.binary())
 	t.Setenv("KREW_DEFAULT_INDEX_URI", index)
 
@@ -303,12 +307,142 @@ func TestASecondPushMovesTheIndexOnlyToALaterVersion(t *testing.T) {
 		"the release after its candidate": {"v0.0.10-rc.1", "v0.0.10", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			index := newIndex(t)
+			index := newRemote(t)
 			pushManifest(t, index, "https://archives.invalid", c.first)
-			head := indexHead(t, index)
+			head := commitAt(t, index, "main")
 			pushManifest(t, index, "https://archives.invalid", c.second)
-			if moved := indexHead(t, index) != head; moved != c.moves {
+			if moved := commitAt(t, index, "main") != head; moved != c.moves {
 				t.Errorf("pushing %s after %s moved the index: %t, want %t", c.second, c.first, moved, c.moves)
+			}
+		})
+	}
+}
+
+// release.yml's publish job runs again alone when it failed, at whichever step. A tag on
+// another commit was made by someone else, and the release would name that commit.
+func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
+	const candidate = "v0.0.1-rc.1"
+	for name, c := range map[string]struct {
+		version string
+		tagged  string // the commit that carries the tag before the run, if any
+		release string // what GitHub holds for the tag before the run, if anything
+		creates bool
+		fails   bool
+	}{
+		"a first run":                    {version: "v0.0.1", creates: true},
+		"a candidate":                    {version: candidate, creates: true},
+		"after the tag went out":         {version: "v0.0.1", tagged: "built", creates: true},
+		"after an upload failed":         {version: "v0.0.1", tagged: "built", release: "draft", creates: true},
+		"after the release went out":     {version: "v0.0.1", tagged: "built", release: "published"},
+		"with the tag on another commit": {version: "v0.0.1", tagged: "another", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			remote := newRemote(t)
+			checkout := t.TempDir()
+			harness.Run(t, "git", "clone", "--quiet", remote, checkout)
+			commits := map[string]string{"built": commitAt(t, checkout, "HEAD")}
+			emptyCommit(t, checkout, "another commit")
+			commits["another"] = commitAt(t, checkout, "HEAD")
+			want := commits["built"]
+			if c.tagged != "" {
+				want = commits[c.tagged]
+				harness.Run(t, "git", "-C", checkout, "push", "--quiet", remote, want+":refs/tags/"+c.version)
+			}
+			calls := fakeGH(t, c.release)
+			for name, value := range map[string]string{
+				"VERSION":          c.version,
+				"DIST":             dist,
+				"REPOSITORY_URL":   "file://" + remote,
+				"RELEASE_TAG_KEY":  "a file URL needs no key",
+				"GITHUB_SHA":       commits["built"],
+				"GITHUB_WORKSPACE": checkout,
+				"RUNNER_TEMP":      t.TempDir(),
+			} {
+				t.Setenv(name, value)
+			}
+
+			out, err := harness.Command("bash", publishScript)
+			if (err != nil) != c.fails {
+				t.Fatalf("the publish script ended with %v, want a failure: %t\n%s", err, c.fails, out)
+			}
+			if tag := commitAt(t, remote, "refs/tags/"+c.version); tag != want {
+				t.Errorf("the tag is on %s, want %s", tag, want)
+			}
+			created := created(calls(), c.version)
+			if (created != "") != c.creates {
+				t.Fatalf("gh was called with %q, want a release created: %t", calls(), c.creates)
+			}
+			if !c.creates {
+				return
+			}
+			for _, p := range platforms {
+				if !strings.Contains(created, filepath.Base(p.archive())) {
+					t.Errorf("the release lacks %s: %s", filepath.Base(p.archive()), created)
+				}
+			}
+			for _, part := range []string{"checksums.txt", "CHANGELOG.md"} {
+				if !strings.Contains(created, part) {
+					t.Errorf("the release lacks %s: %s", part, created)
+				}
+			}
+			if marked := strings.Contains(created, "--prerelease"); marked != (c.version == candidate) {
+				t.Errorf("the release is marked as a pre-release: %t, for %s", marked, c.version)
+			}
+			if c.release == "draft" && !strings.Contains(calls(), "release delete "+c.version) {
+				t.Errorf("the draft an earlier attempt left is still there: %s", calls())
+			}
+		})
+	}
+}
+
+// The README unpacks into a system directory with sudo, so its commands check the download
+// against the release's checksums first.
+func TestTheReadmesInstallCommandsUnpackOnlyAnArchiveThatMatchesItsChecksum(t *testing.T) {
+	if host.os == windows {
+		t.Skip("the commands are for macOS and Linux")
+	}
+	archive := filepath.Base(host.archive())
+	for name, changed := range map[string]bool{"the released archive": false, "a changed archive": true} {
+		t.Run(name, func(t *testing.T) {
+			release, bin := t.TempDir(), t.TempDir()
+			for _, file := range []string{archive, "checksums.txt"} {
+				content, err := os.ReadFile(filepath.Join(dist, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed && file == archive {
+					content = append(content, 0)
+				}
+				if err := os.WriteFile(filepath.Join(release, file), content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := httptest.NewServer(http.FileServer(http.Dir(release)))
+			t.Cleanup(server.Close)
+
+			commands := "cd " + sshconfig.ShellQuote(t.TempDir()) + "\n" + readmeInstallCommands(t, map[string]string{
+				"https://github.com/jupyter-infra/kubectl-workspace/releases/latest/download": server.URL,
+				"sudo tar":       "tar",
+				"/usr/local/bin": bin,
+			})
+			script := filepath.Join(t.TempDir(), "install.sh")
+			if err := os.WriteFile(script, []byte(commands), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := harness.Command("bash", script)
+			installed := filepath.Join(bin, host.binary())
+			if changed {
+				if _, statErr := os.Stat(installed); err == nil || !errors.Is(statErr, fs.ErrNotExist) {
+					t.Fatalf("the commands ended with %v and left %v at %s, want a refusal and no binary\n%s",
+						err, statErr, installed, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the commands failed: %v\n%s", err, out)
+			}
+			if _, err := harness.Output(installed, "--version"); err != nil {
+				t.Errorf("the unpacked plugin does not run: %v", err)
 			}
 		})
 	}
@@ -349,30 +483,96 @@ func krewInstallOnPath(t *testing.T) string {
 	return link
 }
 
-// newIndex makes the repository that stands in for the krew index, with a first
-// commit, and returns its path. From here on git reads no configuration of the
-// developer's.
-func newIndex(t *testing.T) string {
+// newRemote makes the bare repository that stands in for one on GitHub, the krew index
+// or this repository, with a first commit on main, and returns its path. From here on
+// git reads no configuration of the developer's.
+func newRemote(t *testing.T) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	index, seed := filepath.Join(t.TempDir(), "krew-index.git"), t.TempDir()
-	for _, args := range [][]string{
-		{"init", "--quiet", "--bare", "--initial-branch=main", index},
-		{"clone", "--quiet", index, seed},
-		{"-C", seed, "-c", "user.name=release suite", "-c", "user.email=suite@example.com",
-			"commit", "--quiet", "--allow-empty", "-m", "first commit"},
-		{"-C", seed, "push", "--quiet", "origin", "HEAD:main"},
-	} {
-		harness.Run(t, "git", args...)
-	}
-	return index
+	remote, seed := filepath.Join(t.TempDir(), "remote.git"), t.TempDir()
+	harness.Run(t, "git", "init", "--quiet", "--bare", "--initial-branch=main", remote)
+	harness.Run(t, "git", "clone", "--quiet", remote, seed)
+	emptyCommit(t, seed, "first commit")
+	harness.Run(t, "git", "-C", seed, "push", "--quiet", "origin", "HEAD:main")
+	return remote
 }
 
-// indexHead is the commit the index's branch points at.
-func indexHead(t *testing.T, index string) string {
+func emptyCommit(t *testing.T, repository, message string) {
 	t.Helper()
-	return strings.TrimSpace(harness.Run(t, "git", "--git-dir", index, "rev-parse", "main"))
+	harness.Run(t, "git", "-C", repository, "-c", "user.name=release suite", "-c", "user.email=suite@example.com",
+		"commit", "--quiet", "--allow-empty", "-m", message)
+}
+
+// commitAt is the commit a branch, a tag or HEAD of the repository points at.
+func commitAt(t *testing.T, repository, ref string) string {
+	t.Helper()
+	return strings.TrimSpace(harness.Run(t, "git", "-C", repository, "rev-parse", ref))
+}
+
+// fakeGH puts a gh on PATH that records its arguments and answers `gh release view` as
+// GitHub would for a tag with a published release, a draft or none. It returns a function
+// that reads what gh was called with, one call per line.
+func fakeGH(t *testing.T, release string) func() string {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	script := `#!/usr/bin/env bash
+echo "$*" >> ` + sshconfig.ShellQuote(calls) + `
+if [ "$1 $2" = "release view" ]; then
+  case ` + sshconfig.ShellQuote(release) + ` in
+    published) echo false ;;
+    draft) echo true ;;
+    *) exit 1 ;;
+  esac
+fi
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		recorded, err := os.ReadFile(calls)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(recorded)
+	}
+}
+
+// created is the call among calls that creates the release of version, if there is one.
+func created(calls, version string) string {
+	for _, call := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(call, "release create "+version+" ") {
+			return call
+		}
+	}
+	return ""
+}
+
+// readmeInstallCommands returns the README's block of install commands for macOS and
+// Linux with each of the replacements made, which point it at the test's own release and
+// directories.
+func readmeInstallCommands(t *testing.T, replacements map[string]string) string {
+	t.Helper()
+	text, err := os.ReadFile(readme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, block := range strings.Split(string(text), "```\n") {
+		if i%2 == 0 || !strings.Contains(block, "releases/latest/download") {
+			continue
+		}
+		for old, replacement := range replacements {
+			if strings.Count(block, old) != 1 {
+				t.Fatalf("the README's install commands name %q %d times, want once:\n%s", old, strings.Count(block, old), block)
+			}
+			block = strings.Replace(block, old, replacement, 1)
+		}
+		return block
+	}
+	t.Fatal("the README has no block of commands that downloads from releases/latest/download")
+	return ""
 }
 
 var (

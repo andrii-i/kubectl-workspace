@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Publishes a release from what the run built: pushes the tag for the built commit with a
+# deploy key, then creates the release with the archives in DIST. A tag that already sits
+# on another commit stops it, and a run that already published can be repeated.
+#
+# environment: VERSION, DIST (the run's dist artifact), REPOSITORY_URL, RELEASE_TAG_KEY (a
+# private key that can push there), GH_TOKEN, GH_REPO, GITHUB_SHA, GITHUB_WORKSPACE (a
+# checkout of that commit), RUNNER_TEMP (an empty scratch directory)
+set -euo pipefail
+
+# shellcheck source=deploy-key.sh
+source "$(dirname "$0")/deploy-key.sh"
+use_deploy_key RELEASE_TAG_KEY
+
+tagged=$(git ls-remote --tags "$REPOSITORY_URL" "refs/tags/$VERSION" | cut -f1)
+if [ -z "$tagged" ]; then
+  git -C "$GITHUB_WORKSPACE" push --quiet "$REPOSITORY_URL" "$GITHUB_SHA:refs/tags/$VERSION"
+elif [ "$tagged" != "$GITHUB_SHA" ]; then
+  echo "::error::The tag $VERSION is on $tagged, and this run built $GITHUB_SHA"
+  exit 1
+fi
+
+# A draft is what an attempt that failed between its uploads left, or someone's by hand.
+case $(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo none) in
+  false) echo "The release $VERSION is published already" && exit 0 ;;
+  true) gh release delete "$VERSION" --yes ;;
+esac
+flags=(--verify-tag --title "$VERSION" --notes-file "$DIST/CHANGELOG.md")
+if [[ "$VERSION" == *-* ]]; then
+  flags+=(--prerelease)
+fi
+gh release create "$VERSION" "${flags[@]}" "$DIST"/*.tar.gz "$DIST"/*.zip "$DIST/checksums.txt"

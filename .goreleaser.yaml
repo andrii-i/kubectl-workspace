@@ -1,5 +1,5 @@
-# release.yml publishes what this builds; test.yml builds it as a snapshot, without
-# publishing, on every pull request.
+# release.yml builds with this and publishes the result itself; test.yml builds it as a
+# snapshot on every pull request.
 version: 2
 
 project_name: kubectl-workspace
@@ -49,20 +49,10 @@ checksum:
   name_template: checksums.txt
 
 # The release notes come from the local history: until the release is published its
-# tag exists only in the release job's checkout, where the GitHub API cannot see it.
+# tag exists only in the build job's checkout, where the GitHub API cannot see it.
 changelog:
   use: git
   sort: asc
-
-release:
-  prerelease: auto
-  # release.yml publishes the draft in a job of its own, once the archives are attested;
-  # a run that builds the version again replaces the draft.
-  draft: true
-  replace_existing_draft: true
-  # release.yml tags the commit in its checkout only; GitHub creates the tag on this
-  # commit when the release is published.
-  target_commitish: "{{ .Commit }}"
 
 # The krew manifest, written to dist/krew/workspace.yaml.
 krews:

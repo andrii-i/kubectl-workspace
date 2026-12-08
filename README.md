@@ -17,20 +17,24 @@ kubectl krew index add jupyter-infra https://github.com/jupyter-infra/krew-index
 kubectl krew install jupyter-infra/workspace
 ```
 
-Without krew, on macOS and Linux:
+Without krew, on macOS and Linux, download the archive, check it against the release's
+checksums and unpack it:
 
 ```
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
-curl -fsSL "https://github.com/jupyter-infra/kubectl-workspace/releases/latest/download/kubectl-workspace_${os}_${arch}.tar.gz" |
-  sudo tar -xzf - -C /usr/local/bin kubectl-workspace
+archive="kubectl-workspace_${os}_${arch}.tar.gz"
+url=https://github.com/jupyter-infra/kubectl-workspace/releases/latest/download
+curl -fsSLO "$url/$archive" -O "$url/checksums.txt"
+grep " $archive\$" checksums.txt | if [ "$os" = darwin ]; then shasum -a 256 -c; else sha256sum -c; fi &&
+  sudo tar -xzf "$archive" -C /usr/local/bin kubectl-workspace
 ```
 
 Without krew, on Windows: unpack `kubectl-workspace_windows_amd64.zip` from the latest
 [release](https://github.com/jupyter-infra/kubectl-workspace/releases/latest) and put
 `kubectl-workspace.exe` in a directory on `PATH`.
 
-- To upgrade, run `kubectl krew upgrade`, or the `curl` command again.
+- To upgrade, run `kubectl krew upgrade`, or these commands again.
 - Any directory on `PATH` serves in place of `/usr/local/bin`: `kubectl` finds the binary
   there as `kubectl workspace`.
 - On macOS use krew or `curl`, not a download in a browser: macOS refuses to run a binary
