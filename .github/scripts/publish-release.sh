@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Publishes a release from what the run built: pushes the tag for the built commit with a
-# deploy key, then creates the release with the archives in DIST. A tag that already sits
-# on another commit stops it, and a run that already published can be repeated.
+# deploy key, then creates the release with the archives in DIST. An incomplete DIST or a
+# tag that already sits on another commit stops it, and a run that already published can
+# be repeated.
 #
 # environment: VERSION, DIST (the run's dist artifact), REPOSITORY_URL, RELEASE_TAG_KEY (a
 # private key that can push there), GH_TOKEN, GH_REPO, GITHUB_SHA, GITHUB_WORKSPACE (a
@@ -11,6 +12,15 @@ set -euo pipefail
 # shellcheck source=deploy-key.sh
 source "$(dirname "$0")/deploy-key.sh"
 use_deploy_key RELEASE_TAG_KEY
+
+# The tag cannot be taken back, so what the release needs is checked before the tag goes out.
+checksums() {
+  if sha256sum --version > /dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+if ! (cd "$DIST" && checksums --check checksums.txt > /dev/null) || [ ! -s "$DIST/CHANGELOG.md" ]; then
+  echo "::error::$DIST lacks the release notes or an archive that checksums.txt names"
+  exit 1
+fi
 
 tagged=$(git ls-remote --tags "$REPOSITORY_URL" "refs/tags/$VERSION" | cut -f1)
 if [ -z "$tagged" ]; then

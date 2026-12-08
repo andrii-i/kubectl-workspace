@@ -319,22 +319,25 @@ func TestASecondPushMovesTheIndexOnlyToALaterVersion(t *testing.T) {
 }
 
 // release.yml's publish job runs again alone when it failed, at whichever step. A tag on
-// another commit was made by someone else, and the release would name that commit.
+// another commit belongs to another run of the version, and a tag cannot be taken back,
+// so nothing is tagged for a build that lacks a file of the release.
 func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 	const candidate = "v0.0.1-rc.1"
 	for name, c := range map[string]struct {
 		version string
 		tagged  string // the commit that carries the tag before the run, if any
 		release string // what GitHub holds for the tag before the run, if anything
+		lacks   string // a file of the release that the build lacks, if any
 		creates bool
-		fails   bool
 	}{
 		"a first run":                    {version: "v0.0.1", creates: true},
 		"a candidate":                    {version: candidate, creates: true},
 		"after the tag went out":         {version: "v0.0.1", tagged: "built", creates: true},
 		"after an upload failed":         {version: "v0.0.1", tagged: "built", release: "draft", creates: true},
 		"after the release went out":     {version: "v0.0.1", tagged: "built", release: "published"},
-		"with the tag on another commit": {version: "v0.0.1", tagged: "another", fails: true},
+		"with the tag on another commit": {version: "v0.0.1", tagged: "another"},
+		"without the release notes":      {version: "v0.0.1", lacks: "CHANGELOG.md"},
+		"without one of the archives":    {version: "v0.0.1", lacks: filepath.Base(host.archive())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			remote := newRemote(t)
@@ -343,15 +346,13 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 			commits := map[string]string{"built": commitAt(t, checkout, "HEAD")}
 			emptyCommit(t, checkout, "another commit")
 			commits["another"] = commitAt(t, checkout, "HEAD")
-			want := commits["built"]
 			if c.tagged != "" {
-				want = commits[c.tagged]
-				harness.Run(t, "git", "-C", checkout, "push", "--quiet", remote, want+":refs/tags/"+c.version)
+				harness.Run(t, "git", "-C", checkout, "push", "--quiet", remote, commits[c.tagged]+":refs/tags/"+c.version)
 			}
 			calls := fakeGH(t, c.release)
 			for name, value := range map[string]string{
 				"VERSION":          c.version,
-				"DIST":             dist,
+				"DIST":             releaseBuild(t, c.lacks),
 				"REPOSITORY_URL":   "file://" + remote,
 				"RELEASE_TAG_KEY":  "a file URL needs no key",
 				"GITHUB_SHA":       commits["built"],
@@ -362,11 +363,17 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 			}
 
 			out, err := harness.Command("bash", publishScript)
-			if (err != nil) != c.fails {
-				t.Fatalf("the publish script ended with %v, want a failure: %t\n%s", err, c.fails, out)
+			succeeds := c.creates || c.release == "published"
+			if (err == nil) != succeeds {
+				t.Fatalf("the publish script ended with %v, want it to succeed: %t\n%s", err, succeeds, out)
 			}
-			if tag := commitAt(t, remote, "refs/tags/"+c.version); tag != want {
-				t.Errorf("the tag is on %s, want %s", tag, want)
+			wantTag := commits[c.tagged]
+			if c.tagged == "" && succeeds {
+				wantTag = commits["built"]
+			}
+			tag, _ := harness.Command("git", "-C", remote, "rev-parse", "--verify", "--quiet", "refs/tags/"+c.version)
+			if strings.TrimSpace(tag) != wantTag {
+				t.Errorf("the tag is on %q, want %q", strings.TrimSpace(tag), wantTag)
 			}
 			created := created(calls(), c.version)
 			if (created != "") != c.creates {
@@ -510,15 +517,50 @@ func commitAt(t *testing.T, repository, ref string) string {
 	return strings.TrimSpace(harness.Run(t, "git", "-C", repository, "rev-parse", ref))
 }
 
-// fakeGH puts a gh on PATH that records its arguments and answers `gh release view` as
-// GitHub would for a tag with a published release, a draft or none. It returns a function
-// that reads what gh was called with, one call per line.
+// releaseBuild makes a directory with what a release build leaves in dist/: the snapshot's
+// archives and checksums, and the release notes, which GoReleaser writes for a tagged build
+// only. A file named by lacks is left out.
+func releaseBuild(t *testing.T, lacks string) string {
+	t.Helper()
+	built, err := filepath.Abs(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := make([]string, 0, len(platforms)+1)
+	files = append(files, "checksums.txt")
+	for _, p := range platforms {
+		files = append(files, filepath.Base(p.archive()))
+	}
+	for _, file := range files {
+		if file == lacks {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(built, file), filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lacks != "CHANGELOG.md" {
+		if err := os.WriteFile(filepath.Join(dir, "CHANGELOG.md"), []byte("## Changelog\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// fakeGH puts a gh on PATH that records its arguments, refuses a file that does not exist,
+// and answers `gh release view` as GitHub would for a tag with a published release, a
+// draft or none. It returns a function that reads what gh was called with, one call per
+// line.
 func fakeGH(t *testing.T, release string) func() string {
 	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	script := `#!/usr/bin/env bash
 echo "$*" >> ` + sshconfig.ShellQuote(calls) + `
+for argument in "$@"; do
+  case $argument in */*) [ -e "$argument" ] || exit 1 ;; esac
+done
 if [ "$1 $2" = "release view" ]; then
   case ` + sshconfig.ShellQuote(release) + ` in
     published) echo false ;;
