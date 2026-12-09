@@ -121,7 +121,7 @@ the operator's dependency graph out of this binary.
 - golangci-lint v2.12+
 - For the two end-to-end rigs: a container tool (docker, or finch on a Mac), `ssh` and
   `sftp`; the Kind suite also needs `kind`, `helm` and `kubectl`
-- For `make test-e2e-release`: GoReleaser, `kubectl` and krew
+- For `make test-e2e-release`: GoReleaser, `kubectl`, krew and `jq`
 
 ### Common Tasks
 
