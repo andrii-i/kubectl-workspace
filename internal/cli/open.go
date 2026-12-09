@@ -7,6 +7,8 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os/exec"
@@ -202,7 +204,18 @@ func (o *openOptions) writeHint(contextName, cluster string) string {
 // opens a new window instead of reusing the last active one.
 func editorLink(scheme string, alias sshconfig.Alias, remotePath string) string {
 	escaped := (&url.URL{Path: remotePath}).EscapedPath()
-	return fmt.Sprintf("%s://vscode-remote/ssh-remote+%s%s?windowId=_blank", scheme, alias, escaped)
+	return fmt.Sprintf("%s://vscode-remote/ssh-remote+%s%s?windowId=_blank", scheme, linkHost(alias.String()), escaped)
+}
+
+// linkHost returns the host for the editor's link. The editors take a host whose leading hex
+// digits decode to JSON as an encoded host, so such an alias is written as hex of {"hostName":"<alias>"}.
+func linkHost(alias string) string {
+	leading, _ := hex.DecodeString(alias)
+	if !json.Valid(leading) {
+		return alias
+	}
+	entry, _ := json.Marshal(map[string]string{"hostName": alias})
+	return hex.EncodeToString(entry)
 }
 
 // launchURL hands a link to the operating system's default handler. It is a
