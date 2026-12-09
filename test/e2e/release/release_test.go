@@ -24,7 +24,6 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +100,7 @@ func (p platform) binary() string {
 }
 
 func TestMain(m *testing.M) {
-	err := harness.RequireTools("kubectl", "kubectl-krew", "git", "bash", "curl", "jq")
+	err := harness.RequireTools("kubectl", "kubectl-krew", "git", "bash", "curl")
 	if err == nil {
 		if _, err = os.Stat(manifest); err != nil {
 			err = fmt.Errorf("%w; run the suite through `make test-e2e-release`", err)
@@ -354,7 +353,7 @@ func TestPublishingTagsTheBuiltCommitAndReleasesTheBuiltArchives(t *testing.T) {
 			if c.tagged != "" {
 				harness.Run(t, "git", "-C", checkout, "push", "--quiet", remote, commits[c.tagged]+":refs/tags/"+c.version)
 			}
-			calls := fakeGH(t, c.release, releaseAnswer(t, c.changed))
+			calls := fakeGH(t, c.release, assetList(t, c.changed))
 			for name, value := range map[string]string{
 				"VERSION":          c.version,
 				"DIST":             releaseBuild(t, c.lacks),
@@ -563,70 +562,58 @@ func releaseFiles() []string {
 	return files
 }
 
-// releaseAnswer is what GitHub's API answers for a release made from the build, as far as
-// the publish script reads it: the name and the digest of each file. With changed, this
-// machine's archive carries another digest, as it does after someone replaced the file.
-func releaseAnswer(t *testing.T, changed bool) string {
+// assetList is what GitHub reports for the files of a release made from the build: a line
+// per file with its digest and name. With changed, this machine's archive carries another
+// digest, as it does after someone replaced the file.
+func assetList(t *testing.T, changed bool) string {
 	t.Helper()
-	type asset struct {
-		Name   string `json:"name"`
-		Digest string `json:"digest"`
-	}
-	var release struct {
-		Assets []asset `json:"assets"`
-	}
+	var list strings.Builder
 	for _, file := range releaseFiles() {
 		digest := sha256Of(t, filepath.Join(dist, file))
 		if changed && file == filepath.Base(host.archive()) {
 			digest = strings.Repeat("0", len(digest))
 		}
-		release.Assets = append(release.Assets, asset{Name: file, Digest: "sha256:" + digest})
+		fmt.Fprintf(&list, "sha256:%s  %s\n", digest, file)
 	}
-	answer, err := json.Marshal(release)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(answer)
+	return list.String()
 }
 
-// fakeGH puts a gh on PATH that stands in for GitHub's release of one tag, which starts as
-// published, as a draft or absent. It records its arguments, refuses to create a release
-// from a file that does not exist, keeps what create and delete make of the release, and
-// answers `gh release view` and `gh api` with GitHub's JSON, passed through the filter the
-// call gives after --jq. A published release answers `gh api` with answer. It returns a
-// function that reads what gh was called with, one call per line.
-func fakeGH(t *testing.T, release, answer string) func() string {
+// fakeGH puts a gh on PATH that stands in for GitHub's release of one tag. It records its
+// arguments, refuses to create a release from a file that does not exist, answers
+// `gh release view` as GitHub would for a tag with a published release, a draft or none,
+// and lists the files of a published release as assets gives them. It returns a function
+// that reads what gh was called with, one call per line.
+func fakeGH(t *testing.T, release, assets string) func() string {
 	t.Helper()
 	dir := t.TempDir()
-	calls, state, held := filepath.Join(dir, "calls"), filepath.Join(dir, "state"), filepath.Join(dir, "release.json")
-	for file, content := range map[string]string{state: release, held: answer} {
-		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+	calls, published, held := filepath.Join(dir, "calls"), filepath.Join(dir, "published"), filepath.Join(dir, "assets")
+	if err := os.WriteFile(held, []byte(assets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if release == "published" {
+		if err := os.WriteFile(published, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	script := `#!/usr/bin/env bash
 echo "$*" >> ` + sshconfig.ShellQuote(calls) + `
-state=` + sshconfig.ShellQuote(state) + `
-filtered() {
-  local json=$1
-  while [ $# -gt 1 ] && [ "$1" != --jq ]; do shift; done
-  if [ "$1" = --jq ]; then jq -r "$2" <<< "$json"; else echo "$json"; fi
-}
+published=` + sshconfig.ShellQuote(published) + `
 case "$1 $2" in
   "release view")
-    case $(cat "$state") in
-      published) filtered '{"isDraft":false}' "$@" ;;
-      draft) filtered '{"isDraft":true}' "$@" ;;
-      *) exit 1 ;;
-    esac ;;
-  "release delete") : > "$state" ;;
+    if [ -e "$published" ]; then
+      echo false
+    elif [ ` + sshconfig.ShellQuote(release) + ` = draft ]; then
+      echo true
+    else
+      exit 1
+    fi ;;
   "release create")
     for argument in "$@"; do
       case $argument in */*) [ -e "$argument" ] || exit 1 ;; esac
     done
-    echo published > "$state" ;;
+    touch "$published" ;;
   "api "*)
-    [ "$(cat "$state")" = published ] && filtered "$(cat ` + sshconfig.ShellQuote(held) + `)" "$@" ;;
+    [ -e "$published" ] && cat ` + sshconfig.ShellQuote(held) + ` ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
