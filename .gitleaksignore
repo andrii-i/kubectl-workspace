@@ -1,4 +1,6 @@
-# Reviewed gitleaks findings (fingerprints: commit:file:rule:line).
+# Reviewed gitleaks findings (fingerprints: commit:file:rule:line). A finding that a pull
+# request adds goes in without the commit, as file:rule:line: the squash merge gives its
+# line another commit.
 
 # The cookie-signing key of the Kind rig's auth middleware, a throwaway value that exists
 # only in that test cluster. Not a credential (see the comment in the file).
