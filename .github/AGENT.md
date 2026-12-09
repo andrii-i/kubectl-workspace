@@ -40,8 +40,9 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
      from the index the way a user does; skipped for a pre-release
 ```
 
-Nothing is public before the `publish` job, and the job that builds holds no token that
-can write. When a run goes wrong:
+Before the `publish` job there is no tag, no release and no krew index entry, and the job
+that builds holds no token that can write. The run's `dist` artifact and the attestation
+exist earlier, and anyone signed in to GitHub can read them. When a run goes wrong:
 
 | Situation | What to do |
 |-----------|------------|
@@ -49,7 +50,7 @@ can write. When a run goes wrong:
 | A fix has to land on `main` first, and the tag is not pushed | Cancel the earlier run if it is still going, then start the workflow again with the same version on the commit that carries the fix. |
 | `publish` failed after it pushed the tag | "Re-run failed jobs": it finds the tag on the built commit, removes a draft that an interrupted upload left, and goes on. A new run of that version stops in `validate` on the tag. |
 | `publish` stops because the tag is on another commit | Another run of that version published first, and nothing is left to do. A tag that someone with the deploy key made by hand takes the version: release the next one. |
-| `publish` stops because the release holds other files than the run built | Someone with write access replaced a file of the draft before it was published, or published a release of their own on the tag. Delete the release, which takes its version for good, and release the next version. |
+| `publish` stops because the release holds other files than the run built | The job's log lists the files that differ. Someone with write access replaced a file of the draft before it was published, or published a release of their own on the tag. Delete the release, which takes its version for good, and release the next version. |
 | The release is published | Its version is taken: a new run and "Re-run all jobs" stop in `validate`. A bad release is followed by the next patch version. |
 | `krew-index` failed | "Re-run failed jobs", at any time: the job leaves the index as it is when the index holds a later version. |
 

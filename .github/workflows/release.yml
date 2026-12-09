@@ -126,7 +126,7 @@ jobs:
           # A job that runs again builds again.
           overwrite: true
 
-  # Nothing is public before the publish job. Each job from here on can run again alone.
+  # No tag or release exists before the publish job. Each job from here on can run again alone.
   attest:
     name: Attest the archives
     needs: build

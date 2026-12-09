@@ -53,5 +53,7 @@ published=$(gh api "repos/$GH_REPO/releases/tags/$VERSION" \
   --jq '.assets[] | "\(.digest)  \(.name)"' | sort)
 if [ "$published" != "$built" ]; then
   echo "::error::The release $VERSION holds other files than this run built"
+  echo "Built (<) and published (>):"
+  diff <(echo "$built") <(echo "$published") || true
   exit 1
 fi
