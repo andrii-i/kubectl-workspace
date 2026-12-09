@@ -7,6 +7,7 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -95,6 +96,48 @@ func TestOpenRejectsARelativeRemotePath(t *testing.T) {
 	_, err := run(t, "open", "--kubeconfig", staticKubeconfig(t), "--print-only", "--remote-path", "project", "ws1")
 	if err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// The editors' Remote-SSH extensions try the hex digits a link's host starts with as JSON
+// before they take the host as a name, one of them accepting any JSON value. open writes an
+// alias that decodes the way they encode a host themselves, and every other alias as it is.
+func TestOpenEncodesAnAliasTheEditorsWouldDecode(t *testing.T) {
+	kubeconfig := staticKubeconfig(t)
+	tests := []struct {
+		name      string
+		workspace string
+		encoded   bool
+	}{
+		{name: "no leading hex digits", workspace: "ml-training"},
+		{name: "leading hex digits that are no JSON", workspace: "2024-forecast"},
+		{name: "a number and a byte that is no UTF-8", workspace: "3090-run"},
+		{name: "a number behind a byte order mark", workspace: "efbbbf31-x"},
+		{name: "a number", workspace: "30-day-forecast", encoded: true},
+		{name: "a number before a lone hex digit", workspace: "365-days", encoded: true},
+		{name: "a number as the whole name", workspace: "31", encoded: true},
+		{name: "a number behind a space", workspace: "2031-plan", encoded: true},
+		{name: "a string holding a byte that is no UTF-8", workspace: "22ff22-x", encoded: true},
+		{name: "another host's entry", workspace: hex.EncodeToString([]byte(`{"hostName":"x.io"}`)), encoded: true},
+	}
+	for _, tt := range tests {
+		for _, editor := range wantEditors {
+			t.Run(tt.name+" for "+editor, func(t *testing.T) {
+				stdout, err := run(t, "open", "--kubeconfig", kubeconfig, "--print-only", "--editor", editor, tt.workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wsAlias := tt.workspace + ".team-a.dev.jk8s"
+				host := wsAlias
+				if tt.encoded {
+					host = hex.EncodeToString([]byte(`{"hostName":"` + wsAlias + `"}`))
+				}
+				want := editor + "://vscode-remote/ssh-remote+" + host + "/home/jovyan?windowId=_blank\nssh " + wsAlias + "\n"
+				if stdout != want {
+					t.Errorf("stdout = %q, want %q", stdout, want)
+				}
+			})
+		}
 	}
 }
 
