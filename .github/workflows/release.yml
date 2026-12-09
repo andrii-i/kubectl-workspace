@@ -154,9 +154,8 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The environment admits main only, waits for a maintainer's approval and holds the
-    # only key that may create a tag, so a workflow on another branch cannot publish, with
-    # or without this line.
+    # The environment admits main only and holds the only key that may create a tag, so a
+    # workflow on another branch cannot publish, with or without this line.
     environment: release
     permissions:
       contents: write

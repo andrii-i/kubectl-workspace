@@ -7,7 +7,7 @@
 | `lint.yml` | push to main, PR, manual, and called by `release.yml` | golangci-lint |
 | `test.yml` | push to main, PR, manual, and called by `release.yml` | A `go mod tidy` drift check, the tests with the race detector on Linux, macOS and Windows, and the release build as a GoReleaser snapshot, nothing published, which the suite in `test/e2e/release` checks |
 | `e2e.yml` | push to main, PR, manual, and called by `release.yml` | Two jobs: `ssh` and `sftp` through the plugin against the published sidecar and SSH server images in containers on the runner, and `ssh` through a Kind cluster with the operator, the auth middleware and Traefik, once on the oldest supported operator release and once on the latest |
-| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser builds the archives, and one job each attests them, publishes the release with its tag after a maintainer's approval, and pushes the krew manifest to the krew index |
+| `release.yml` | manual, with the version to release | The three workflows above, then GoReleaser builds the archives, and one job each attests them, publishes the release with its tag, and pushes the krew manifest to the krew index |
 | `secret-scan.yml` | push to main, PR, weekly, manual | gitleaks over the full git history; a reviewed finding goes into `.gitleaksignore` with the reason |
 
 ## Artifacts
@@ -32,9 +32,9 @@ gh workflow run release.yml --ref main -f version=vX.Y.Z      (or Actions > Rele
       -> dist/: archives, checksums.txt, the release notes and krew/workspace.yaml, kept
          as the run's dist artifact
   -> attest: build provenance for the archives in checksums.txt
-  -> publish: waits for a maintainer's approval, then .github/scripts/publish-release.sh
-     pushes the tag for the built commit, creates the release from the dist artifact and
-     compares the files the release holds with it
+  -> publish: .github/scripts/publish-release.sh pushes the tag for the built commit,
+     creates the release from the dist artifact and compares the files the release holds
+     with it
   -> krew-index: .github/scripts/push-krew-manifest.sh commits the manifest to
      jupyter-infra/krew-index as plugins/workspace.yaml, and krew installs the plugin
      from the index the way a user does; skipped for a pre-release
@@ -46,7 +46,7 @@ can write. When a run goes wrong:
 | Situation | What to do |
 |-----------|------------|
 | A job failed | "Re-run failed jobs" runs it again with the jobs after it. The jobs after `build` read the run's `dist` artifact, kept for 30 days. |
-| A fix has to land on `main` first, and the tag is not pushed | Reject the earlier run's pending approval, or cancel that run, then start the workflow again with the same version and approve the run on the commit that carries the fix. |
+| A fix has to land on `main` first, and the tag is not pushed | Cancel the earlier run if it is still going, then start the workflow again with the same version on the commit that carries the fix. |
 | `publish` failed after it pushed the tag | "Re-run failed jobs": it finds the tag on the built commit, removes a draft that an interrupted upload left, and goes on. A new run of that version stops in `validate` on the tag. |
 | `publish` stops because the tag is on another commit | Another run of that version published first, and nothing is left to do. A tag that someone with the deploy key made by hand takes the version: release the next one. |
 | `publish` stops because the release holds other files than the run built | Someone with write access replaced a file of the draft before it was published, or published a release of their own on the tag. Delete the release, which takes its version for good, and release the next version. |
@@ -109,10 +109,9 @@ uses that branch's copy of the file, checks removed or not. The guard therefore 
 the repository's settings, set up once:
 
 1. Create the environment `release` with `main` as its only deployment branch, chosen as
-   for the `krew-index` environment, and the maintainers as required reviewers, and leave
-   "Allow administrators to bypass" off. GitHub then starts the `publish` job only for a
-   run on `main` and only after an approval. The approver can download the run's `dist`
-   artifact first.
+   for the `krew-index` environment. GitHub then starts the `publish` job only for a run
+   on `main`. The environment asks for no approval, so whoever has write access can
+   release `main`.
 2. Create a key pair as for the krew index, add the public half as a deploy key of this
    repository with write access, and the private half as the environment's secret
    `RELEASE_TAG_KEY`. `publish` pushes the release tag with it.
